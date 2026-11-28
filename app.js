@@ -186,13 +186,53 @@
     }, function () { done(null, 'Sem permissão para o microfone. Ativa-a nas definições do browser.'); });
   }
 
+  /** Toque → ficheiro .wav (mono, 16 bits), para o escolheres como som das notificações do telemóvel. */
+  function toneBuffer(id) {
+    if (id === 'mine') {
+      var c = audioCtx(); if (!c || !snd.mine) return Promise.reject(new Error('Não tenho o teu som.'));
+      return fetch(snd.mine).then(function (r) { return r.arrayBuffer(); }).then(function (ab) {
+        return new Promise(function (res, rej) { var p = c.decodeAudioData(ab, res, rej); if (p && p.then) p.then(res, rej); });
+      });
+    }
+    var T = TONES.filter(function (x) { return x.id === id; })[0], OC = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+    if (!T || !OC) return Promise.reject(new Error('Este browser não consegue criar o ficheiro.'));
+    var oc = new OC(1, 44100 * 3, 44100); T.play(oc, 0.02);
+    return new Promise(function (res, rej) { oc.oncomplete = function (e) { res(e.renderedBuffer); }; var p = oc.startRendering(); if (p && p.then) p.then(res, rej); });
+  }
+  function wavFromBuffer(buf) {
+    var d = buf.getChannelData(0), n = d.length, peak = 0, last = 0, i;
+    for (i = 0; i < n; i++) { var a = Math.abs(d[i]); if (a > peak) peak = a; if (a > 0.002) last = i; }
+    n = Math.min(n, last + Math.round(buf.sampleRate * 0.08));      // corta o silêncio do fim
+    var gain = peak > 0 ? 0.9 / peak : 1;                           // volume bem alto, sem estalar
+    var sr = buf.sampleRate, out = new DataView(new ArrayBuffer(44 + n * 2));
+    var str = function (o, t) { for (var k = 0; k < t.length; k++) out.setUint8(o + k, t.charCodeAt(k)); };
+    str(0, 'RIFF'); out.setUint32(4, 36 + n * 2, true); str(8, 'WAVE'); str(12, 'fmt '); out.setUint32(16, 16, true); out.setUint16(20, 1, true); out.setUint16(22, 1, true);
+    out.setUint32(24, sr, true); out.setUint32(28, sr * 2, true); out.setUint16(32, 2, true); out.setUint16(34, 16, true); str(36, 'data'); out.setUint32(40, n * 2, true);
+    for (i = 0; i < n; i++) out.setInt16(44 + i * 2, Math.max(-1, Math.min(1, d[i] * gain)) * 32767, true);
+    return new Blob([out.buffer], { type: 'audio/wav' });
+  }
+  function saveTone(id, name) {
+    return toneBuffer(id).then(function (b) {
+      var url = URL.createObjectURL(wavFromBuffer(b)), a = h('a', { href: url, download: 'toque-' + name.toLowerCase().replace(/[^a-z0-9]+/g, '-') + '.wav' });
+      document.body.append(a); a.click(); a.remove(); setTimeout(function () { URL.revokeObjectURL(url); }, 4000);
+    });
+  }
+
   /** Cartão das definições: escolher o som ou gravar o teu. */
   function soundCard() {
     var err = h('div', { class: 'err-inline' }), grid = h('div', { class: 'catgrid', role: 'group', 'aria-label': 'Som de aviso' });
     var opts = [{ id: 'off', name: 'Sem som' }].concat(TONES);
     if (snd.mine) opts.push({ id: 'mine', name: 'O meu som' });
+    var toneName = function () { return snd.tone === 'mine' ? 'O meu som' : (TONES.filter(function (x) { return x.id === snd.tone; })[0] || {}).name; };
+    var save = h('button', { type: 'button', class: 'ghost block' });
+    var saveHint = h('div', { class: 'hint', text: 'Para usares este som nas notificações: guarda o ficheiro, mantém premida uma notificação › Definições › Som, e escolhe-o nos ficheiros do telemóvel. Se não aparecer, copia-o com a app Ficheiros para a pasta «Notifications».' });
+    var syncSave = function () { save.hidden = saveHint.hidden = snd.tone === 'off'; save.textContent = 'Guardar «' + (toneName() || '') + '» como ficheiro (para as notificações)'; };
+    save.addEventListener('click', function () {
+      err.textContent = ''; save.disabled = true;
+      saveTone(snd.tone, toneName()).then(function () { save.disabled = false; toast('Ficheiro guardado nas Transferências ✓'); }, function (e) { save.disabled = false; err.textContent = (e && e.message) || 'Não consegui criar o ficheiro.'; });
+    });
     var draw = function () {
-      grid.textContent = '';
+      syncSave(); grid.textContent = '';
       opts.forEach(function (o) {
         grid.append(h('button', { type: 'button', class: 'cg', text: o.name, 'aria-pressed': String(snd.tone === o.id), onclick: function () {
           snd.tone = o.id; lsSet(SNDKEY, snd); err.textContent = ''; draw(); playSound(o.id, true);
@@ -213,7 +253,7 @@
     });
     var del = snd.mine ? h('button', { type: 'button', class: 'ghost danger block', text: 'Apagar o meu som', onclick: function () { snd.mine = ''; if (snd.tone === 'mine') snd.tone = 'ding'; lsSet(SNDKEY, snd); renderSet(); } }) : null;
     return h('div', { class: 'card stack' }, cardHead('Som dentro da app', 'Só toca com a app aberta, quando aparece uma despesa nova que não foi este telemóvel a adicionar. Com a app fechada, o toque é o das notificações do telemóvel (ver «Avisos no telemóvel»).'),
-      grid, rec, del, err);
+      grid, save, saveHint, rec, del, err);
   }
 
   /* ====================== avisos no telemóvel (push) ====================== */
