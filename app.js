@@ -666,7 +666,7 @@
 
   function submitNew(p) {
     addForm.setBusy(true);
-    call('addExpense', [Object.assign({}, p, { all: true })], function (r) {
+    call('addExpense', [Object.assign({}, p, { all: true, by: ui.me || '' })], function (r) {
       addForm.setBusy(false);
       if (r.data) applyData(r.data);
       addForm.reset();
