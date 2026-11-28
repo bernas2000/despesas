@@ -1618,9 +1618,6 @@
       if (!b && selKey) b = buckets.filter(function (x) { return x.key === selKey; })[0];
       if (!b) { ro.append(d.year === 'all' ? 'Toca numa coluna para ver só esse ano.' : 'Toca numa coluna para ver só esse mês.'); return; }
       ro.append(h('b', { text: bname(b) }), ' · ' + money(b.total));
-      b.parts.filter(function (p) { return Math.abs(p.v) >= 0.005; }).forEach(function (p) {
-        ro.append(' ', h('span', { class: 'ro-g' }, h('i', { class: 'swatch', style: 'background:' + p.color }), p.name + ' ' + money0(p.v)));
-      });
       if (b.parts.some(function (p) { return p.v < -0.005; })) ro.append(h('div', { class: 'hint', text: 'Há reembolsos neste período: o total já os desconta, a coluna mostra só os gastos.' }));
     };
     var chartHost = h('div');
@@ -1640,7 +1637,7 @@
       } else {
         chartHost.append(colChart({
           kind: 'stack', buckets: buckets, selected: selKey,
-          aria: function (b) { return bname(b) + ': ' + money(b.total) + '. ' + (d.year === 'all' ? 'Tocar para ver só este ano' : 'Tocar para ver só este mês'); },
+          aria: function (b) { return bname(b) + ': ' + money(b.total) + (b.total > 0 ? ' (' + b.parts.filter(function (p) { return p.v >= 0.005; }).map(function (p) { return p.name + ' ' + money0(p.v); }).join(', ') + ')' : '') + '. ' + (d.year === 'all' ? 'Tocar para ver só este ano' : 'Tocar para ver só este mês'); },
           onSelect: function (b) { if (d.year === 'all') { d.year = b.y; d.month = 0; } else d.month = d.month === b.m ? 0 : b.m; renderDash(); },
           onHover: roShow
         }), ro);
