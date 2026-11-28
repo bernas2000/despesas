@@ -24,7 +24,7 @@
   var bud = {};       // orçamento e poupança (folha «Orçamento»)
   var st = {
     all: [], exp: [], pexp: [], tr: [], loaded: false, legacy: false, serverV: 0, fetchedAt: 0, loadErr: '', tab: 'add',
-    dash: { year: null, month: 0, scope: 'house', evo: null, slots: {}, tableA: false, tableE: false, allCats: false, pmTable: false },
+    dash: { year: null, month: 0, scope: 'house', by: 'group', evo: null, slots: {}, tableA: false, tableE: false, allCats: false, pmTable: false },
     list: { q: '', year: 'all', month: 0, cat: '', payer: '', kind: '', limit: 40 },
     debt: { year: null }
   };
@@ -1584,10 +1584,31 @@
     /* --- gasto por mês e por grupo --- */
     var buckets = Calc.series(st.exp, conf, d.year);
     var showRest = buckets.some(function (b) { return Math.abs(b.rest) > 0.005; });
+    var byCat = d.by === 'cat', TOPN = 7, topCats = [];
+    if (byCat) {
+      // as categorias com mais gasto no ano (ou em todos os anos) ficam com cor própria; o resto junta-se em «Outras»
+      var tot = {};
+      Calc.filterPeriod(st.exp, d.year, 0).forEach(function (e) { var k = e.c || 'Sem categoria'; tot[k] = (tot[k] || 0) + e.v; });
+      topCats = Object.keys(tot).filter(function (k) { return tot[k] > 0.005; }).sort(function (a, b) { return tot[b] - tot[a]; }).slice(0, TOPN);
+      var catSum = {};
+      st.exp.forEach(function (e) {
+        var key = d.year === 'all' ? e.y : (e.y === d.year ? e.m : null);
+        if (key == null) return;
+        var k = e.c || 'Sem categoria', ix = topCats.indexOf(k) < 0 ? -1 : topCats.indexOf(k);
+        var id = key + '|' + ix;
+        catSum[id] = (catSum[id] || 0) + e.v;
+      });
+      var anyOther = Calc.filterPeriod(st.exp, d.year, 0).some(function (e) { return topCats.indexOf(e.c || 'Sem categoria') < 0; });
+    }
     buckets.forEach(function (b) {
       b.label = d.year === 'all' ? String(b.y) : MS[b.m - 1];
-      b.parts = conf.groups.map(function (g, i) { return { name: g, v: b.groups[i], color: gcolor(i) }; });
-      if (showRest) b.parts.push({ name: 'Sem grupo', v: b.rest, color: gcolor(-1) });
+      if (byCat) {
+        b.parts = topCats.map(function (c, i) { return { name: c, v: catSum[b.key + '|' + i] || 0, color: gcolor(i) }; });
+        if (anyOther) b.parts.push({ name: 'Restantes', v: catSum[b.key + '|-1'] || 0, color: gcolor(-1) });
+      } else {
+        b.parts = conf.groups.map(function (g, i) { return { name: g, v: b.groups[i], color: gcolor(i) }; });
+        if (showRest) b.parts.push({ name: 'Sem grupo', v: b.rest, color: gcolor(-1) });
+      }
     });
     var bname = function (b) { return d.year === 'all' ? String(b.y) : cap(MONTHS[b.m - 1]) + ' de ' + b.y; };
     var selKey = d.year === 'all' ? null : (d.month || null);
@@ -1627,12 +1648,29 @@
       }
     };
     var tblBtnA = h('button', { type: 'button', class: 'ghost sm', text: d.tableA ? 'Gráfico' : 'Tabela', onclick: function () { d.tableA = !d.tableA; tblBtnA.textContent = d.tableA ? 'Gráfico' : 'Tabela'; drawA(); } });
-    var cardA = h('div', { class: 'card' }, cardHead(d.year === 'all' ? 'Gasto por ano' : 'Gasto por mês em ' + d.year, 'Por grupo de categorias', tblBtnA), chartHost);
+    var cardA = h('div', { class: 'card' }, cardHead(d.year === 'all' ? 'Gasto por ano' : 'Gasto por mês em ' + d.year,
+      byCat ? 'Por categoria · as ' + topCats.length + ' maiores' + (anyOther ? ' e as restantes juntas' : '') : 'Por grupo de categorias', tblBtnA),
+      h('div', { class: 'chips', style: 'flex-wrap:wrap;overflow:visible;margin-top:10px' },
+        chip('Por grupo', !byCat, function () { d.by = 'group'; renderDash(); }),
+        chip('Por categoria', byCat, function () { d.by = 'cat'; renderDash(); })),
+      chartHost);
     drawA();
     // legenda = resumo por grupo (período escolhido)
-    var gl = Calc.byGroup(list, conf).filter(function (g) { return g.count > 0; });
-    var gHead = h('div', { class: 'lbl', style: 'margin-top:16px', text: 'Resumo por grupo · ' + periodName() });
+    var gl = byCat ? [] : Calc.byGroup(list, conf).filter(function (g) { return g.count > 0; });
+    var gHead = h('div', { class: 'lbl', style: 'margin-top:16px', text: (byCat ? 'Resumo por categoria · ' : 'Resumo por grupo · ') + periodName() });
     cardA.append(gHead);
+    if (byCat) {
+      var inTop = function (e) { return topCats.indexOf(e.c || 'Sem categoria') >= 0; };
+      topCats.map(function (c, i) {
+        var f = function (e) { return (e.c || 'Sem categoria') === c; }, l2 = list.filter(f), t2 = Calc.sum(l2);
+        return { c: c, i: i, f: f, n: l2.length, t: t2 };
+      }).concat(anyOther ? [{ c: 'Restantes', i: -1, f: function (e) { return !inTop(e); }, n: list.filter(function (e) { return !inTop(e); }).length, t: Calc.sum(list.filter(function (e) { return !inTop(e); })) }] : [])
+        .filter(function (r) { return r.n > 0; }).forEach(function (r) {
+          var avg = d.month ? '' : ' · média ' + money0(Calc.avgPerMonth(list.filter(r.f))) + '/mês';
+          cardA.append(legendRow(gcolor(r.i), r.c, (total > 0 ? pct(r.t / total) : '0%') + (d.month ? ' do total' : '') + avg, money(r.t),
+            function () { openList(r.c + ' · ' + periodName(), function (e) { return inP(e) && r.f(e); }); }));
+        });
+    }
     gl.forEach(function (g) {
       var gl2 = g.other ? function (e) { return conf.groups.indexOf(Calc.groupOf(conf, e.c)) < 0; } : function (e) { return Calc.groupOf(conf, e.c) === g.name; };
       var avg = d.month ? '' : ' · média ' + money0(Calc.avgPerMonth(list.filter(gl2))) + '/mês';
