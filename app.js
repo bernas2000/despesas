@@ -119,142 +119,8 @@
   }
 
 
-  /* ====================== aviso sonoro (dentro da app) ====================== */
-
-  var SNDKEY = 'despesas.snd.v1';   // som escolhido e gravação própria, só neste telemóvel
-  var snd = { tone: 'ding', mine: '' };
-  (function () { var v = lsGet(SNDKEY); if (v && typeof v === 'object') snd = Object.assign(snd, v); })();
-  var AC = null;
-  function audioCtx() {
-    if (!AC) { try { AC = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { AC = null; } }
-    return AC;
-  }
-  // os telemóveis só deixam tocar depois de um toque do utilizador: desbloqueia no primeiro toque
-  function unlockAudio() { var c = audioCtx(); if (c && c.state !== 'running') { try { c.resume(); } catch (e) {} } }
-  ['pointerdown', 'touchend', 'keydown'].forEach(function (ev) { document.addEventListener(ev, unlockAudio, { passive: true }); });
-
-  function note(c, t, f, dur, type, gain, f2) {
-    var o = c.createOscillator(), g = c.createGain();
-    o.type = type || 'sine'; o.frequency.setValueAtTime(f, t);
-    if (f2) o.frequency.exponentialRampToValueAtTime(f2, t + dur);
-    g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(gain || 0.3, t + 0.015); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
-    o.connect(g); g.connect(c.destination); o.start(t); o.stop(t + dur + 0.05);
-  }
-  var TONES = [
-    { id: 'ding', name: 'Ding', play: function (c, t) { note(c, t, 1318.5, 1.1, 'sine', 0.4); note(c, t, 2637, 0.5, 'sine', 0.08); } },
-    { id: 'moeda', name: 'Moeda', play: function (c, t) { note(c, t, 987.8, 0.1, 'square', 0.12); note(c, t + 0.09, 1318.5, 0.7, 'square', 0.12); } },
-    { id: 'gota', name: 'Gota', play: function (c, t) { note(c, t, 1400, 0.28, 'sine', 0.45, 520); } },
-    { id: 'sino', name: 'Sino', play: function (c, t) { [[523.25, 0.4], [1046.5, 0.2], [1568, 0.1]].forEach(function (p) { note(c, t, p[0], 1.5, 'triangle', p[1]); }); } },
-    { id: 'suave', name: 'Suave', play: function (c, t) { [523.25, 659.25, 783.99].forEach(function (f, i) { note(c, t + i * 0.16, f, 0.45, 'sine', 0.3); }); } },
-    { id: 'pipi', name: 'Pi-pi', play: function (c, t) { note(c, t, 880, 0.14, 'triangle', 0.4); note(c, t + 0.2, 880, 0.14, 'triangle', 0.4); } }
-  ];
-  function playSound(id, quiet) {
-    id = id || snd.tone;
-    if (id === 'off') return;
-    if (id === 'mine') {
-      if (!snd.mine) return;
-      try { var a = new Audio(snd.mine); a.play().catch(function () {}); } catch (e) {}
-      return;
-    }
-    var c = audioCtx(); if (!c) return;
-    var go = function () { var t = TONES.filter(function (x) { return x.id === id; })[0]; if (t) t.play(c, c.currentTime + 0.02); };
-    if (c.state === 'running') go(); else { try { c.resume().then(go, function () {}); } catch (e) {} }
-    if (!quiet && navigator.vibrate) { try { navigator.vibrate([120, 70, 120]); } catch (e) {} }
-  }
-
-  /** Grava até 3 segundos do microfone; devolve o som como texto (data:…). */
-  function recordClip(onTick, done) {
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || typeof MediaRecorder === 'undefined') { done(null, 'Este telemóvel não deixa gravar áudio na app.'); return; }
-    navigator.mediaDevices.getUserMedia({ audio: true }).then(function (stream) {
-      var mime = '';
-      ['audio/webm;codecs=opus', 'audio/mp4', 'audio/webm'].some(function (m) { try { if (MediaRecorder.isTypeSupported(m)) { mime = m; return true; } } catch (e) {} return false; });
-      var rec = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined), chunks = [], left = 3, tick;
-      rec.ondataavailable = function (e) { if (e.data && e.data.size) chunks.push(e.data); };
-      rec.onstop = function () {
-        clearInterval(tick); stream.getTracks().forEach(function (t) { t.stop(); });
-        var blob = new Blob(chunks, { type: rec.mimeType || mime || 'audio/webm' });
-        if (!blob.size) { done(null, 'Não consegui gravar. Tenta outra vez.'); return; }
-        if (blob.size > 600000) { done(null, 'A gravação ficou grande demais. Tenta outra vez, mais curta.'); return; }
-        var fr = new FileReader();
-        fr.onload = function () { done(String(fr.result)); };
-        fr.onerror = function () { done(null, 'Não consegui guardar a gravação.'); };
-        fr.readAsDataURL(blob);
-      };
-      rec.start(); onTick(left);
-      tick = setInterval(function () { left--; if (left <= 0) { clearInterval(tick); if (rec.state === 'recording') rec.stop(); } else onTick(left); }, 1000);
-      setTimeout(function () { if (rec.state === 'recording') rec.stop(); }, 3100);
-    }, function () { done(null, 'Sem permissão para o microfone. Ativa-a nas definições do browser.'); });
-  }
-
-  /** Toque → ficheiro .wav (mono, 16 bits), para o escolheres como som das notificações do telemóvel. */
-  function toneBuffer(id) {
-    if (id === 'mine') {
-      var c = audioCtx(); if (!c || !snd.mine) return Promise.reject(new Error('Não tenho o teu som.'));
-      return fetch(snd.mine).then(function (r) { return r.arrayBuffer(); }).then(function (ab) {
-        return new Promise(function (res, rej) { var p = c.decodeAudioData(ab, res, rej); if (p && p.then) p.then(res, rej); });
-      });
-    }
-    var T = TONES.filter(function (x) { return x.id === id; })[0], OC = window.OfflineAudioContext || window.webkitOfflineAudioContext;
-    if (!T || !OC) return Promise.reject(new Error('Este browser não consegue criar o ficheiro.'));
-    var oc = new OC(1, 44100 * 3, 44100); T.play(oc, 0.02);
-    return new Promise(function (res, rej) { oc.oncomplete = function (e) { res(e.renderedBuffer); }; var p = oc.startRendering(); if (p && p.then) p.then(res, rej); });
-  }
-  function wavFromBuffer(buf) {
-    var d = buf.getChannelData(0), n = d.length, peak = 0, last = 0, i;
-    for (i = 0; i < n; i++) { var a = Math.abs(d[i]); if (a > peak) peak = a; if (a > 0.002) last = i; }
-    n = Math.min(n, last + Math.round(buf.sampleRate * 0.08));      // corta o silêncio do fim
-    var gain = peak > 0 ? 0.9 / peak : 1;                           // volume bem alto, sem estalar
-    var sr = buf.sampleRate, out = new DataView(new ArrayBuffer(44 + n * 2));
-    var str = function (o, t) { for (var k = 0; k < t.length; k++) out.setUint8(o + k, t.charCodeAt(k)); };
-    str(0, 'RIFF'); out.setUint32(4, 36 + n * 2, true); str(8, 'WAVE'); str(12, 'fmt '); out.setUint32(16, 16, true); out.setUint16(20, 1, true); out.setUint16(22, 1, true);
-    out.setUint32(24, sr, true); out.setUint32(28, sr * 2, true); out.setUint16(32, 2, true); out.setUint16(34, 16, true); str(36, 'data'); out.setUint32(40, n * 2, true);
-    for (i = 0; i < n; i++) out.setInt16(44 + i * 2, Math.max(-1, Math.min(1, d[i] * gain)) * 32767, true);
-    return new Blob([out.buffer], { type: 'audio/wav' });
-  }
-  function saveTone(id, name) {
-    return toneBuffer(id).then(function (b) {
-      var url = URL.createObjectURL(wavFromBuffer(b)), a = h('a', { href: url, download: 'toque-' + name.toLowerCase().replace(/[^a-z0-9]+/g, '-') + '.wav' });
-      document.body.append(a); a.click(); a.remove(); setTimeout(function () { URL.revokeObjectURL(url); }, 4000);
-    });
-  }
-
-  /** Cartão das definições: escolher o som ou gravar o teu. */
-  function soundCard() {
-    var err = h('div', { class: 'err-inline' }), grid = h('div', { class: 'catgrid', role: 'group', 'aria-label': 'Som de aviso' });
-    var opts = [{ id: 'off', name: 'Sem som' }].concat(TONES);
-    if (snd.mine) opts.push({ id: 'mine', name: 'O meu som' });
-    var toneName = function () { return snd.tone === 'mine' ? 'O meu som' : (TONES.filter(function (x) { return x.id === snd.tone; })[0] || {}).name; };
-    var save = h('button', { type: 'button', class: 'ghost block' });
-    var saveHint = h('div', { class: 'hint', text: 'Para usares este som nas notificações: guarda o ficheiro, mantém premida uma notificação › Definições › Som, e escolhe-o nos ficheiros do telemóvel. Se não aparecer, copia-o com a app Ficheiros para a pasta «Notifications».' });
-    var syncSave = function () { save.hidden = saveHint.hidden = snd.tone === 'off'; save.textContent = 'Guardar «' + (toneName() || '') + '» como ficheiro (para as notificações)'; };
-    save.addEventListener('click', function () {
-      err.textContent = ''; save.disabled = true;
-      saveTone(snd.tone, toneName()).then(function () { save.disabled = false; toast('Ficheiro guardado nas Transferências ✓'); }, function (e) { save.disabled = false; err.textContent = (e && e.message) || 'Não consegui criar o ficheiro.'; });
-    });
-    var draw = function () {
-      syncSave(); grid.textContent = '';
-      opts.forEach(function (o) {
-        grid.append(h('button', { type: 'button', class: 'cg', text: o.name, 'aria-pressed': String(snd.tone === o.id), onclick: function () {
-          snd.tone = o.id; lsSet(SNDKEY, snd); err.textContent = ''; draw(); playSound(o.id, true);
-        } }));
-      });
-    };
-    draw();
-    var rec = h('button', { type: 'button', class: 'ghost block', text: snd.mine ? 'Gravar outro som (3 s)' : 'Gravar o meu som (3 s)' });
-    rec.addEventListener('click', function () {
-      err.textContent = ''; rec.disabled = true;
-      recordClip(function (n) { rec.textContent = 'A gravar… ' + n; }, function (data, msg) {
-        rec.disabled = false; rec.textContent = snd.mine ? 'Gravar outro som (3 s)' : 'Gravar o meu som (3 s)';
-        if (!data) { err.textContent = msg || ''; return; }
-        snd.mine = data; snd.tone = 'mine'; lsSet(SNDKEY, snd);
-        if (!lsGet(SNDKEY) || lsGet(SNDKEY).mine !== data) { err.textContent = 'Não coube na memória deste telemóvel. Tenta uma gravação mais curta.'; snd.mine = ''; snd.tone = 'ding'; }
-        renderSet(); playSound('mine', true);
-      });
-    });
-    var del = snd.mine ? h('button', { type: 'button', class: 'ghost danger block', text: 'Apagar o meu som', onclick: function () { snd.mine = ''; if (snd.tone === 'mine') snd.tone = 'ding'; lsSet(SNDKEY, snd); renderSet(); } }) : null;
-    return h('div', { class: 'card stack' }, cardHead('Som dentro da app', 'Só toca com a app aberta, quando aparece uma despesa nova que não foi este telemóvel a adicionar. Com a app fechada, o toque é o das notificações do telemóvel (ver «Avisos no telemóvel»).'),
-      grid, save, saveHint, rec, del, err);
-  }
+  // O som dos avisos é o das notificações do telemóvel (escolhido no Android). Limpa o que a versão antiga guardava.
+  try { localStorage.removeItem('despesas.snd.v1'); } catch (e) {}
 
   /* ====================== avisos no telemóvel (push) ====================== */
   /* A folha «toca» no telemóvel da outra pessoa quando adicionas uma despesa; o service worker
@@ -394,7 +260,6 @@
     fresh.sort(function (a, b) { return b.r - a.r; });
     var msg = fresh.length === 1 ? 'Despesa nova · ' + fresh[0].c + ' · ' + money(fresh[0].v) : fresh.length + ' despesas novas';
     notifiedAt = Date.now(); toast(msg);
-    playSound();
   }
 
   /* ====================== servidor ====================== */
@@ -412,7 +277,7 @@
     });
   }
   function call(fn, args, ok, fail) {
-    ownUntil = Date.now() + 20000;   // o que este telemóvel grava não conta como «novo» para o aviso sonoro
+    ownUntil = Date.now() + 20000;   // o que este telemóvel grava não conta como «novo» para o aviso
     api(fn, args).then(ok, function (e) {
       if (e && e.code === 'AUTH') { showSetup('O código de acesso já não é válido. Pede um link novo.'); return; }
       (fail || handleErr)(e);
@@ -2187,7 +2052,6 @@
       easy() ? h('button', { type: 'button', class: 'ghost block', text: 'Ver todas as despesas', onclick: function () { openList('Todas as despesas', function () { return true; }); } }) : null,
       easy() ? null : h('div', { class: 'hint', text: lite() ? 'Simples: adicionar despesas, ver quanto gastámos e quem deve a quem, com menos coisas no ecrã. Tudo o que adicionas aparece também na versão completa.' : 'Completo: todos os gráficos, o orçamento, a conta conjunta e o que sobra a cada um. Se for demais, muda para Simples.' })), root.firstChild);
     root.append(pushCard());
-    root.append(soundCard());
     if (!lite()) root.append(budgetSettingsCard());
     if (easy()) {
       var meE = conf ? segCtl('me', [conf.p1, conf.p2], ui.me === 'p2' ? conf.p2 : (ui.me === 'p1' ? conf.p1 : ''), function (v) {

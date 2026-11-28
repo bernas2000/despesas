@@ -2,7 +2,7 @@
 // Vai sempre à rede primeiro (com revalidação), por isso uma atualização no GitHub chega
 // aos telemóveis na abertura seguinte, sem ninguém mexer nada.
 // Os dados (despesas) vêm sempre do servidor; não há gravação offline.
-const CACHE = 'despesas-v15';
+const CACHE = 'despesas-v16';
 const ASSETS = ['./', './index.html', './app.css', './calc.js', './app.js', './manifest.webmanifest', './icon-192.png', './icon-512.png', './badge-96.png'];
 
 self.addEventListener('install', e => {
@@ -61,9 +61,6 @@ async function onPush() {
     }
   } catch (err) { /* sem rede: mostra o aviso genérico */ }
   wins.forEach(w => w.postMessage({ type: 'push' }));            // se a app está aberta, atualiza-se e toca o som dela
-  const ios = /iPhone|iPad|iPod/.test(self.navigator.userAgent);
-  const looking = wins.some(w => w.visibilityState === 'visible');
-  if (looking && !ios && !items.some(i => i.test)) return;       // estás a ver a app: não repete com uma notificação
   if (!items.length) items = [{ text: 'Abre a app para ver.' }];
   const many = items.length > 1;
   await self.registration.showNotification(many ? items.length + ' despesas novas' : (items[0].test ? 'Avisos ligados' : 'Despesa nova'), {
