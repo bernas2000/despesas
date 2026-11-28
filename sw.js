@@ -2,7 +2,7 @@
 // Vai sempre à rede primeiro (com revalidação), por isso uma atualização no GitHub chega
 // aos telemóveis na abertura seguinte, sem ninguém mexer nada.
 // Os dados (despesas) vêm sempre do servidor; não há gravação offline.
-const CACHE = 'despesas-v12';
+const CACHE = 'despesas-v13';
 const ASSETS = ['./', './index.html', './app.css', './calc.js', './app.js', './manifest.webmanifest', './icon-192.png', './icon-512.png'];
 
 self.addEventListener('install', e => {
@@ -28,4 +28,57 @@ self.addEventListener('fetch', e => {
       return res;
     }).catch(() => caches.match(r).then(m => m || caches.match('./index.html')))
   );
+});
+
+/* ====================== AVISOS (push) ======================
+ * A folha «toca» neste telemóvel sem texto. Aqui perguntamos-lhe o que há de novo
+ * (com o código guardado em IndexedDB, porque o service worker não vê o localStorage)
+ * e mostramos a notificação, mesmo com a app fechada. */
+function kvOpen() {
+  return new Promise((res, rej) => {
+    const q = indexedDB.open('despesas-push', 1);
+    q.onupgradeneeded = () => q.result.createObjectStore('kv');
+    q.onsuccess = () => res(q.result);
+    q.onerror = () => rej(q.error);
+  });
+}
+function kvGet(k) {
+  return kvOpen().then(db => new Promise((res, rej) => { const r = db.transaction('kv').objectStore('kv').get(k); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); }));
+}
+function kvSet(k, v) {
+  return kvOpen().then(db => new Promise((res, rej) => { const t = db.transaction('kv', 'readwrite'); t.objectStore('kv').put(v, k); t.oncomplete = () => res(); t.onerror = () => rej(t.error); }));
+}
+
+async function onPush() {
+  const wins = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+  let items = [];
+  try {
+    const c = await kvGet('cfg');
+    if (c && c.u && c.t && c.me) {
+      const r = await fetch(c.u, { method: 'POST', redirect: 'follow', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ token: c.t, fn: 'getNotices', args: [c.me, c.after || 0] }) });
+      const j = await r.json();
+      if (j && j.ok && j.v) { items = j.v.items || []; c.after = j.v.lastId; await kvSet('cfg', c); }
+    }
+  } catch (err) { /* sem rede: mostra o aviso genérico */ }
+  wins.forEach(w => w.postMessage({ type: 'push' }));            // se a app está aberta, atualiza-se e toca o som dela
+  const ios = /iPhone|iPad|iPod/.test(self.navigator.userAgent);
+  const looking = wins.some(w => w.visibilityState === 'visible');
+  if (looking && !ios && !items.some(i => i.test)) return;       // estás a ver a app: não repete com uma notificação
+  if (!items.length) items = [{ text: 'Abre a app para ver.' }];
+  const many = items.length > 1;
+  await self.registration.showNotification(many ? items.length + ' despesas novas' : (items[0].test ? 'Avisos ligados' : 'Despesa nova'), {
+    body: many ? items.map(i => i.text).join('\n') : items[0].text,
+    icon: 'icon-192.png', badge: 'icon-192.png', tag: 'despesa-nova', renotify: true, vibrate: [120, 70, 120],
+    data: { url: self.registration.scope }
+  });
+}
+self.addEventListener('push', e => e.waitUntil(onPush()));
+
+self.addEventListener('notificationclick', e => {
+  e.notification.close();
+  const url = (e.notification.data && e.notification.data.url) || self.registration.scope;
+  e.waitUntil(self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(ws => {
+    const w = ws.find(x => 'focus' in x);
+    return w ? w.focus() : self.clients.openWindow(url);
+  }));
 });

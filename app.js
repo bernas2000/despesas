@@ -212,12 +212,132 @@
       });
     });
     var del = snd.mine ? h('button', { type: 'button', class: 'ghost danger block', text: 'Apagar o meu som', onclick: function () { snd.mine = ''; if (snd.tone === 'mine') snd.tone = 'ding'; lsSet(SNDKEY, snd); renderSet(); } }) : null;
-    return h('div', { class: 'card stack' }, cardHead('Som de aviso', 'Toca quando aparece uma despesa nova que não foi este telemóvel a adicionar. Só toca com a app aberta · só neste telemóvel'),
+    return h('div', { class: 'card stack' }, cardHead('Som de aviso', 'Toca quando a app está aberta e aparece uma despesa nova que não foi este telemóvel a adicionar. Com a app fechada, o aviso é a notificação do telemóvel · só neste telemóvel'),
       grid, rec, del, err);
   }
 
+  /* ====================== avisos no telemóvel (push) ====================== */
+  /* A folha «toca» no telemóvel da outra pessoa quando adicionas uma despesa; o service worker
+   * (sw.js) vai buscar o texto e mostra a notificação, mesmo com a app fechada. */
+  var PUSHKEY = 'despesas.push.v1';      // { on: true, at: hora da última sincronização }
+  function pushSupported() { return 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window; }
+  function isIOS() { return /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1); }
+  function isStandalone() { return (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) || navigator.standalone === true; }
+  function b64uBytes(str) {
+    var p = (str + '===='.slice(str.length % 4 || 4)).replace(/-/g, '+').replace(/_/g, '/'), raw = atob(p), out = new Uint8Array(raw.length);
+    for (var i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
+    return out;
+  }
+  function sameBytes(buf, bytes) {
+    if (!buf) return false;
+    var a = new Uint8Array(buf); if (a.length !== bytes.length) return false;
+    for (var i = 0; i < a.length; i++) if (a[i] !== bytes[i]) return false;
+    return true;
+  }
+  /** O service worker não vê o localStorage: guardamos lá (IndexedDB) o que ele precisa para ir buscar o texto do aviso. */
+  function pushStore(obj) {
+    return new Promise(function (res, rej) {
+      var q = indexedDB.open('despesas-push', 1);
+      q.onupgradeneeded = function () { q.result.createObjectStore('kv'); };
+      q.onerror = function () { rej(q.error); };
+      q.onsuccess = function () {
+        var t = q.result.transaction('kv', 'readwrite'); t.objectStore('kv').put(obj, 'cfg');
+        t.oncomplete = function () { res(); }; t.onerror = function () { rej(t.error); };
+      };
+    });
+  }
+  /** Garante a subscrição neste telemóvel e regista-a na folha. Devolve uma promessa. */
+  function pushRegister(key) {
+    return navigator.serviceWorker.ready.then(function (reg) {
+      var bytes = b64uBytes(key);
+      return reg.pushManager.getSubscription().then(function (sub) {
+        if (sub && sub.options && !sameBytes(sub.options.applicationServerKey, bytes)) return sub.unsubscribe().then(function () { return null; });
+        return sub;
+      }).then(function (sub) {
+        return sub || reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: bytes });
+      });
+    }).then(function (sub) {
+      return api('pushSubscribe', [ui.me, sub.endpoint]).then(function (r) {
+        return pushStore({ u: CFG.u, t: CFG.t, me: ui.me, after: (r && r.lastId) || 0 }).then(function () { lsSet(PUSHKEY, { on: true, at: Date.now() }); return sub; });
+      });
+    });
+  }
+  function pushEnable() {
+    if (!ui.me) return Promise.reject(new Error('Primeiro diz de quem é este telemóvel (em «Este telemóvel é de»).'));
+    return Notification.requestPermission().then(function (perm) {
+      if (perm !== 'granted') throw new Error('Sem permissão. Nas definições do browser, permite as notificações deste site e tenta outra vez.');
+      return api('pushInfo');
+    }).then(function (info) {
+      if (!info || !info.key) throw new Error('Falta ligar os avisos na folha: no Apps Script, escolhe a função setupPush e carrega em Executar.');
+      return pushRegister(info.key);
+    });
+  }
+  function pushDisable() {
+    return navigator.serviceWorker.ready.then(function (reg) { return reg.pushManager.getSubscription(); }).then(function (sub) {
+      lsSet(PUSHKEY, { on: false });
+      if (!sub) return null;
+      var ep = sub.endpoint;
+      return sub.unsubscribe().then(function () { return api('pushUnsubscribe', [ep]).catch(function () {}); });
+    });
+  }
+  /** Ao abrir a app: se os avisos estão ligados, confirma que a folha tem o endereço certo deste telemóvel (no máximo de 12 em 12 horas). */
+  function pushSync() {
+    var p = lsGet(PUSHKEY);
+    if (!pushSupported() || !p || !p.on || !ui.me || st.serverV < 6 || Notification.permission !== 'granted') return;
+    if (Date.now() - (p.at || 0) < 12 * 3600 * 1000) return;
+    api('pushInfo').then(function (info) { if (info && info.key) return pushRegister(info.key); }).catch(function () {});
+  }
+  if ('serviceWorker' in navigator) navigator.serviceWorker.addEventListener('message', function (ev) {
+    if (ev.data && ev.data.type === 'push' && CFG && st.loaded) refresh();   // chegou um aviso: vai ver o que mudou
+  });
+
+  function pushResync() { var pp = lsGet(PUSHKEY); if (pp && pp.on) { pp.at = 0; lsSet(PUSHKEY, pp); pushSync(); } }
+
+  function pushCard() {
+    var msg = h('div', { class: 'hint', role: 'status' }), err = h('div', { class: 'err-inline' });
+    var box = h('div', { class: 'card stack' });
+    var sayErr = function (e) { err.textContent = (e && e.message) || 'Não consegui.'; };
+    var draw = function () {
+      box.textContent = ''; err.textContent = ''; msg.textContent = '';
+      box.append(cardHead('Avisos no telemóvel', 'Quando o outro adiciona uma despesa, aparece uma notificação aqui, mesmo com a app fechada.'));
+      if (!pushSupported()) {
+        box.append(h('div', { class: 'muted', text: isIOS() ? 'No iPhone, os avisos só funcionam com a app instalada: no Safari toca em Partilhar › «Adicionar ao ecrã principal» e abre a app pelo ícone novo.' : 'Este browser não suporta avisos. Abre a app no Chrome.' }));
+        return;
+      }
+      if (st.serverV < 6) { box.append(h('div', { class: 'muted', text: 'Falta atualizar o código da folha de cálculo (versão 6). Depois disso, volta aqui.' })); return; }
+      var on = !!(lsGet(PUSHKEY) || {}).on && Notification.permission === 'granted';
+      if (isIOS() && !isStandalone()) box.append(h('div', { class: 'hint', text: 'No iPhone, abre a app pelo ícone no ecrã principal (Safari › Partilhar › Adicionar ao ecrã principal). No Safari normal os avisos não funcionam.' }));
+      if (Notification.permission === 'denied') box.append(h('div', { class: 'hint', text: 'As notificações estão bloqueadas para este site. Permite-as nas definições do browser e volta aqui.' }));
+      if (on) {
+        box.append(h('div', null, h('strong', { text: 'Avisos ligados ✓' }), h('div', { class: 'muted', text: 'Este telemóvel recebe um aviso quando o outro adiciona uma despesa. O som é o das notificações do telemóvel.' })));
+        var test = h('button', { type: 'button', class: 'primary', style: 'margin-top:0', text: 'Enviar um aviso de teste' });
+        test.addEventListener('click', function () {
+          err.textContent = ''; msg.textContent = 'A enviar…'; test.disabled = true;
+          api('pushTest', [ui.me]).then(function (r) {
+            test.disabled = false;
+            if (r && r.sent > 0) msg.textContent = 'Enviado ✓ Deve aparecer uma notificação dentro de segundos.';
+            else { msg.textContent = ''; err.textContent = 'O serviço de notificações recusou o aviso (código ' + ((r && r.codes && r.codes.join(', ')) || '—') + '). Tenta «Desligar» e «Ativar» outra vez.'; }
+          }, function (e) { test.disabled = false; msg.textContent = ''; sayErr(e); });
+        });
+        var off = h('button', { type: 'button', class: 'ghost danger block', text: 'Desligar os avisos neste telemóvel' });
+        off.addEventListener('click', function () { pushDisable().then(function () { toast('Avisos desligados'); draw(); }, sayErr); });
+        box.append(test, off);
+      } else {
+        var go = h('button', { type: 'button', class: 'primary', style: 'margin-top:0', text: 'Ativar avisos neste telemóvel' });
+        go.addEventListener('click', function () {
+          err.textContent = ''; go.disabled = true;
+          pushEnable().then(function () { toast('Avisos ativados ✓'); draw(); }, function (e) { go.disabled = false; sayErr(e); });
+        });
+        box.append(go);
+      }
+      box.append(msg, err);
+    };
+    draw();
+    return box;
+  }
+
   /** Despesas que apareceram desde os últimos dados e que não vieram deste telemóvel. */
-  var seen = null, ownUntil = 0, notifiedAt = 0;
+  var seen = null, ownUntil = 0, notifiedAt = 0, pushChecked = false;
   function rowKey(e) { return JSON.stringify(orig(e)); }
   function trackNew(all, fromCache) {
     var cnt = {}, total = all.length;
@@ -275,7 +395,7 @@
     st.pexp = Calc.personalOf(st.all, conf);    // gastos pessoais (cada um os seus)
     st.tr = d.tr.slice();
     st.loaded = true; st.legacy = false; st.serverV = d.v || 3; st.loadErr = '';
-    if (!fromCache) { st.fetchedAt = Date.now(); lsSet(CACHE, d); }
+    if (!fromCache) { st.fetchedAt = Date.now(); lsSet(CACHE, d); if (!pushChecked) { pushChecked = true; pushSync(); } }
     hideBanner();
     fillDatalist();
     renderAll();
@@ -2024,11 +2144,12 @@
       easy() ? h('div', { class: 'hint', text: 'Fácil: só o essencial, com botões grandes. Adicionar, ver o mês e as contas.' }) : null,
       easy() ? h('button', { type: 'button', class: 'ghost block', text: 'Ver todas as despesas', onclick: function () { openList('Todas as despesas', function () { return true; }); } }) : null,
       easy() ? null : h('div', { class: 'hint', text: lite() ? 'Simples: adicionar despesas, ver quanto gastámos e quem deve a quem, com menos coisas no ecrã. Tudo o que adicionas aparece também na versão completa.' : 'Completo: todos os gráficos, o orçamento, a conta conjunta e o que sobra a cada um. Se for demais, muda para Simples.' })), root.firstChild);
+    root.append(pushCard());
     root.append(soundCard());
     if (!lite()) root.append(budgetSettingsCard());
     if (easy()) {
       var meE = conf ? segCtl('me', [conf.p1, conf.p2], ui.me === 'p2' ? conf.p2 : (ui.me === 'p1' ? conf.p1 : ''), function (v) {
-        ui.me = same(v, conf.p2) ? 'p2' : 'p1'; lsSet(UIKEY, ui); addSig = ''; toast(v + ' ✓');
+        ui.me = same(v, conf.p2) ? 'p2' : 'p1'; lsSet(UIKEY, ui); addSig = ''; pushResync(); toast(v + ' ✓');
       }) : null;
       if (meE) root.append(h('div', { class: 'card stack' }, cardHead('Este telemóvel é de'), meE.el));
       return;
@@ -2046,7 +2167,7 @@
     var file = h('input', { type: 'file', accept: 'image/*', hidden: true });
     file.addEventListener('change', function () { if (file.files && file.files[0]) pickPhoto(file.files[0]); });
     var meCtl = conf ? segCtl('me', [conf.p1, conf.p2], ui.me === 'p2' ? conf.p2 : (ui.me === 'p1' ? conf.p1 : ''), function (v) {
-      ui.me = same(v, conf.p2) ? 'p2' : 'p1'; lsSet(UIKEY, ui); addSig = ''; toast('Este telemóvel é de ' + v + ' ✓');
+      ui.me = same(v, conf.p2) ? 'p2' : 'p1'; lsSet(UIKEY, ui); addSig = ''; pushResync(); toast('Este telemóvel é de ' + v + ' ✓');
     }) : null;
     root.append(h('div', { class: 'card stack' },
       cardHead('Aspeto', 'Só muda neste telemóvel'),
