@@ -212,7 +212,7 @@
       });
     });
     var del = snd.mine ? h('button', { type: 'button', class: 'ghost danger block', text: 'Apagar o meu som', onclick: function () { snd.mine = ''; if (snd.tone === 'mine') snd.tone = 'ding'; lsSet(SNDKEY, snd); renderSet(); } }) : null;
-    return h('div', { class: 'card stack' }, cardHead('Som de aviso', 'Toca quando a app está aberta e aparece uma despesa nova que não foi este telemóvel a adicionar. Com a app fechada, o aviso é a notificação do telemóvel · só neste telemóvel'),
+    return h('div', { class: 'card stack' }, cardHead('Som dentro da app', 'Só toca com a app aberta, quando aparece uma despesa nova que não foi este telemóvel a adicionar. Com a app fechada, o toque é o das notificações do telemóvel (ver «Avisos no telemóvel»).'),
       grid, rec, del, err);
   }
 
@@ -309,7 +309,7 @@
       if (isIOS() && !isStandalone()) box.append(h('div', { class: 'hint', text: 'No iPhone, abre a app pelo ícone no ecrã principal (Safari › Partilhar › Adicionar ao ecrã principal). No Safari normal os avisos não funcionam.' }));
       if (Notification.permission === 'denied') box.append(h('div', { class: 'hint', text: 'As notificações estão bloqueadas para este site. Permite-as nas definições do browser e volta aqui.' }));
       if (on) {
-        box.append(h('div', null, h('strong', { text: 'Avisos ligados ✓' }), h('div', { class: 'muted', text: 'Este telemóvel recebe um aviso quando o outro adiciona uma despesa. O som é o das notificações do telemóvel.' })));
+        box.append(h('div', null, h('strong', { text: 'Avisos ligados ✓' }), h('div', { class: 'muted', text: 'Este telemóvel recebe um aviso quando o outro adiciona uma despesa.' })));
         var test = h('button', { type: 'button', class: 'primary', style: 'margin-top:0', text: 'Enviar um aviso de teste' });
         test.addEventListener('click', function () {
           err.textContent = ''; msg.textContent = 'A enviar…'; test.disabled = true;
@@ -321,7 +321,9 @@
         });
         var off = h('button', { type: 'button', class: 'ghost danger block', text: 'Desligar os avisos neste telemóvel' });
         off.addEventListener('click', function () { pushDisable().then(function () { toast('Avisos desligados'); draw(); }, sayErr); });
-        box.append(test, off);
+        box.append(test,
+          h('div', { class: 'hint' }, h('b', { text: 'Mudar o toque: ' }), 'o toque das notificações escolhe-se no Android, não na app. Quando chegar um aviso, mantém-no premido, toca em «Definições» (ou na roda dentada) e escolhe «Som». Fica guardado para os próximos.'),
+          off);
       } else {
         var go = h('button', { type: 'button', class: 'primary', style: 'margin-top:0', text: 'Ativar avisos neste telemóvel' });
         go.addEventListener('click', function () {

@@ -2,8 +2,8 @@
 // Vai sempre à rede primeiro (com revalidação), por isso uma atualização no GitHub chega
 // aos telemóveis na abertura seguinte, sem ninguém mexer nada.
 // Os dados (despesas) vêm sempre do servidor; não há gravação offline.
-const CACHE = 'despesas-v13';
-const ASSETS = ['./', './index.html', './app.css', './calc.js', './app.js', './manifest.webmanifest', './icon-192.png', './icon-512.png'];
+const CACHE = 'despesas-v14';
+const ASSETS = ['./', './index.html', './app.css', './calc.js', './app.js', './manifest.webmanifest', './icon-192.png', './icon-512.png', './badge-96.png'];
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(ASSETS)).then(() => self.skipWaiting()));
@@ -68,7 +68,7 @@ async function onPush() {
   const many = items.length > 1;
   await self.registration.showNotification(many ? items.length + ' despesas novas' : (items[0].test ? 'Avisos ligados' : 'Despesa nova'), {
     body: many ? items.map(i => i.text).join('\n') : items[0].text,
-    icon: 'icon-192.png', badge: 'icon-192.png', tag: 'despesa-nova', renotify: true, vibrate: [120, 70, 120],
+    icon: 'icon-192.png', badge: 'badge-96.png', tag: 'despesa-nova', renotify: true, vibrate: [120, 70, 120],
     data: { url: self.registration.scope }
   });
 }
