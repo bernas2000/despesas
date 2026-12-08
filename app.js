@@ -493,6 +493,44 @@
     if (!nif || !store) return;
     try { var m = factMem(); m[nif] = { s: store, c: cat }; localStorage.setItem(FAT_KEY, JSON.stringify(m)); } catch (e) {}
   }
+  /** Câmara dentro da app: mostra o vídeo, tira uma fotografia só para a memória e devolve-a (nada vai para a galeria).
+   *  Resolve com um Blob, com 'gallery' (a pessoa preferiu escolher um ficheiro) ou com null (cancelou). Rejeita se não houver câmara/permissão. */
+  function cameraShot() {
+    return new Promise(function (resolve, reject) {
+      var md = navigator.mediaDevices;
+      if (!md || !md.getUserMedia) { reject(new Error('sem câmara')); return; }
+      md.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 3840 }, height: { ideal: 2160 } }, audio: false }).then(function (stream) {
+        var video = h('video', { class: 'camv', autoplay: true, muted: true, playsInline: true });
+        video.setAttribute('playsinline', ''); video.muted = true; video.srcObject = stream;
+        var done = false;
+        function end(v) {
+          if (done) return; done = true;
+          stream.getTracks().forEach(function (t) { t.stop(); });
+          document.removeEventListener('keydown', onKey);
+          ov.remove(); resolve(v);
+        }
+        function onKey(ev) { if (ev.key === 'Escape') end(null); }
+        var shot = h('button', { type: 'button', class: 'camshot', 'aria-label': 'Tirar fotografia' });
+        var ov = h('div', { class: 'camov', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Câmara' },
+          video,
+          h('div', { class: 'camhint', text: 'Põe o talão direito e bem iluminado. A foto não fica guardada.' }),
+          h('div', { class: 'cambar' },
+            h('button', { type: 'button', class: 'camlink', text: 'Cancelar', onclick: function () { end(null); } }),
+            shot,
+            h('button', { type: 'button', class: 'camlink', text: 'Galeria', onclick: function () { end('gallery'); } })));
+        shot.addEventListener('click', function () {
+          var w = video.videoWidth, hh = video.videoHeight;
+          if (!w || !hh) return;
+          var c = document.createElement('canvas'); c.width = w; c.height = hh;
+          c.getContext('2d').drawImage(video, 0, 0, w, hh);
+          c.toBlob(function (b) { c.width = c.height = 1; end(b || null); }, 'image/jpeg', 0.92);
+        });
+        document.addEventListener('keydown', onKey);
+        document.body.append(ov);
+        var pl = video.play(); if (pl && pl.catch) pl.catch(function () {});
+      }, reject);
+    });
+  }
   var scanLoad = null;
   function scanSupported() { return typeof WebAssembly === 'object' && !!document.createElement('canvas').getContext; }
   function loadScan() {
@@ -540,10 +578,18 @@
     if (o.scan && !ez && scanSupported()) {
       scanIn = h('input', { type: 'file', accept: 'image/*', hidden: true, 'aria-label': 'Foto do talão' });
       var ic = h('span'); ic.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h3l2-2h6l2 2h3v11H4z"/><circle cx="12" cy="13.5" r="3.5"/></svg>';
-      scanBtn = h('button', { type: 'button', class: 'ghost block scanbtn' }, ic, 'Ler talão (foto)');
+      scanBtn = h('button', { type: 'button', class: 'ghost block scanbtn' }, ic, 'Ler talão (tirar foto)');
       scanBox = h('div', { class: 'scanbox', role: 'status', hidden: true });
       scanWrap = h('div', null, scanBtn, scanIn, scanBox);
-      scanBtn.addEventListener('click', function () { scanIn.click(); });
+      scanBtn.addEventListener('click', function () {
+        cameraShot().then(function (r) {
+          if (r === 'gallery') scanIn.click();
+          else if (r) runScan(r);
+        }, function () {   // sem câmara ou sem permissão: abre o seletor de ficheiros do telemóvel
+          toast('Não consegui abrir a câmara da app. Escolhe uma foto (dá para tirar uma nova).', { err: true });
+          scanIn.click();
+        });
+      });
       scanIn.addEventListener('change', function () { runScan(scanIn.files && scanIn.files[0]); });
     }
     var simple = lite();   // versão simples: partilha e «quem pagou» (gasto pessoal) ficam em «Mais opções»
