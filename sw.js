@@ -2,8 +2,9 @@
 // Vai sempre à rede primeiro (com revalidação), por isso uma atualização no GitHub chega
 // aos telemóveis na abertura seguinte, sem ninguém mexer nada.
 // Os dados (despesas) vêm sempre do servidor; não há gravação offline.
-const CACHE = 'despesas-v16';
-const ASSETS = ['./', './index.html', './app.css', './calc.js', './app.js', './manifest.webmanifest', './icon-192.png', './icon-512.png', './badge-96.png'];
+const CACHE = 'despesas-v17';
+const OCR_CACHE = 'despesas-ocr-v1';   // modelos do leitor de talões (~24 MB): só se descarregam uma vez, não mudam a cada versão
+const ASSETS = ['./', './index.html', './app.css', './calc.js', './app.js', './ocr.js', './fatura.js', './manifest.webmanifest', './icon-192.png', './icon-512.png', './badge-96.png'];
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(ASSETS)).then(() => self.skipWaiting()));
@@ -11,14 +12,19 @@ self.addEventListener('install', e => {
 
 self.addEventListener('activate', e => {
   e.waitUntil(
-    caches.keys().then(ks => Promise.all(ks.filter(k => k !== CACHE).map(k => caches.delete(k))))
+    caches.keys().then(ks => Promise.all(ks.filter(k => k !== CACHE && k !== OCR_CACHE).map(k => caches.delete(k))))
       .then(() => self.clients.claim())
   );
 });
 
 self.addEventListener('fetch', e => {
   const r = e.request;
-  if (r.method !== 'GET' || new URL(r.url).origin !== location.origin) return; // pedidos ao servidor passam direto
+  const u = new URL(r.url);
+  if (r.method !== 'GET' || u.origin !== location.origin) return; // pedidos ao servidor passam direto
+  if (u.pathname.indexOf('/ocr/') >= 0) {   // ficheiros pesados do leitor: primeiro a cópia guardada, senão rede (e guarda)
+    e.respondWith(caches.open(OCR_CACHE).then(c => c.match(r).then(m => m || fetch(r).then(res => { if (res.ok) c.put(r, res.clone()); return res; }))));
+    return;
+  }
   e.respondWith(
     fetch(r, { cache: 'no-cache' }).then(res => {
       if (res.ok) {

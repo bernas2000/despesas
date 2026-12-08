@@ -76,12 +76,12 @@ h2 { margin: 0; font-size: 18px; }
 .lbl { display: block; font-size: 13px; font-weight: 600; color: var(--muted); margin: 14px 0 6px; }
 .lbl:first-child { margin-top: 0; }
 .lbl small { font-weight: 400; }
-input[type=text], input[type=date], input[type=url], input[type=password], input[type=search], input[inputmode], select {
+input[type=text], input[type=date], input[type=url], input[type=password], input[type=search], input[inputmode], select, textarea {
   width: 100%; min-height: 48px; padding: 10px 12px; font: inherit; font-size: 16px; color: var(--ink);
   background: var(--bg); border: 1px solid var(--line); border-radius: 12px; appearance: none; -webkit-appearance: none;
 }
 select { background-image: linear-gradient(45deg, transparent 50%, var(--muted) 50%), linear-gradient(135deg, var(--muted) 50%, transparent 50%); background-position: calc(100% - 20px) 21px, calc(100% - 15px) 21px; background-size: 5px 5px, 5px 5px; background-repeat: no-repeat; padding-right: 34px; }
-input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
 .amount { display: flex; align-items: center; gap: 8px; }
 .amount input { font-size: 30px; font-weight: 700; min-height: 62px; text-align: right; }
 .amount span { font-size: 28px; font-weight: 700; color: var(--muted); }
@@ -312,3 +312,14 @@ body.easy #tab-add form.card > button.primary[type=submit] { position: sticky; b
 .linechart .colb { cursor: default; touch-action: pan-y; }
 .linechart .colb:hover .lc-w, .linechart .colb[aria-pressed="true"] .lc-w, .linechart .colb:focus-visible .lc-w { background: linear-gradient(var(--axis), var(--axis)) center / 1px 100% no-repeat; }
 .linechart .colb[aria-pressed="true"] { background: transparent; }
+
+/* Ler talão (OCR no telemóvel) */
+textarea { resize: vertical; min-height: 96px; line-height: 1.4; }
+.scanbtn { display: flex; align-items: center; justify-content: center; gap: 8px; margin: 0 0 14px; }
+.scanbtn svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.scanbox { margin: -4px 0 14px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; font-size: 14px; }
+.scanbox.err { border-color: var(--err); color: var(--err); }
+.scanbox .bar { height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; margin-top: 8px; }
+.scanbox .bar i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .2s; }
+.scanbox details { margin-top: 4px; }
+.scanbox pre { white-space: pre-wrap; word-break: break-word; font: 12px/1.4 ui-monospace, Menlo, monospace; max-height: 220px; overflow: auto; margin: 6px 0 0; color: var(--muted); }

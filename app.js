@@ -484,6 +484,32 @@
     return s;
   }
 
+  /* ====================== LER TALÃO ====================== */
+
+  // Memória local: NIF da loja → nome e categoria usados da última vez (só neste telemóvel).
+  var FAT_KEY = 'despesas.fat.v1';
+  function factMem() { try { return JSON.parse(localStorage.getItem(FAT_KEY)) || {}; } catch (e) { return {}; } }
+  function factRemember(nif, store, cat) {
+    if (!nif || !store) return;
+    try { var m = factMem(); m[nif] = { s: store, c: cat }; localStorage.setItem(FAT_KEY, JSON.stringify(m)); } catch (e) {}
+  }
+  var scanLoad = null;
+  function scanSupported() { return typeof WebAssembly === 'object' && !!document.createElement('canvas').getContext; }
+  function loadScan() {
+    if (window.Ocr && window.Fatura) return Promise.resolve();
+    if (scanLoad) return scanLoad;
+    function js(src) {
+      return new Promise(function (res, rej) {
+        var el = document.createElement('script');
+        el.src = src; el.onload = res;
+        el.onerror = function () { rej(new Error('Não consegui carregar o leitor (sem rede?).')); };
+        document.head.appendChild(el);
+      });
+    }
+    scanLoad = Promise.all([js('ocr.js'), js('fatura.js')]).then(function () {}, function (e) { scanLoad = null; throw e; });
+    return scanLoad;
+  }
+
   /** Formulário de despesa, usado para adicionar e para editar. Com gastos pessoais ligados, tem o modo Casa / Pessoal. */
   function expenseForm(init, o) {
     var n = ++uid, id = function (k) { return 'f' + n + k; };
@@ -502,7 +528,7 @@
     var split = segCtl('x' + n, [conf.splitShared, conf.splitP1, conf.splitP2], conf.splitShared);
     var date = h('input', { id: id('t'), type: 'date' });
     var room = selectCtl(id('r'), conf.rooms, '— nenhuma —', init.h);
-    var notes = h('input', { id: id('n'), type: 'text', autocomplete: 'off', maxLength: 200 });
+    var notes = h('textarea', { id: id('n'), rows: 3, autocomplete: 'off', maxLength: st.serverV >= 7 ? 1000 : 200 });
     var err = h('div', { class: 'err-inline', role: 'alert' });
     var submit = h('button', { class: 'primary', type: 'submit', text: o.submitLabel });
     var gHouse = h('div', null, h('div', { class: 'lbl', style: 'margin-top:14px', text: 'Quem pagou' }), payer.el, hint);
@@ -510,6 +536,16 @@
     var gPers = h('div', { hidden: true }, h('div', { class: 'lbl', style: 'margin-top:14px', text: 'De quem é' }), payerP.el);
     var gPayQ = h('div', { hidden: true }, h('div', { class: 'lbl', text: 'Quem pagou' }), payerQ.el, phint);
     var ez = easy();
+    var scanInfo = null, scanBtn = null, scanIn = null, scanBox = null, scanWrap = null;
+    if (o.scan && !ez && scanSupported()) {
+      scanIn = h('input', { type: 'file', accept: 'image/*', hidden: true, 'aria-label': 'Foto do talão' });
+      var ic = h('span'); ic.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h3l2-2h6l2 2h3v11H4z"/><circle cx="12" cy="13.5" r="3.5"/></svg>';
+      scanBtn = h('button', { type: 'button', class: 'ghost block scanbtn' }, ic, 'Ler talão (foto)');
+      scanBox = h('div', { class: 'scanbox', role: 'status', hidden: true });
+      scanWrap = h('div', null, scanBtn, scanIn, scanBox);
+      scanBtn.addEventListener('click', function () { scanIn.click(); });
+      scanIn.addEventListener('change', function () { runScan(scanIn.files && scanIn.files[0]); });
+    }
     var simple = lite();   // versão simples: partilha e «quem pagou» (gasto pessoal) ficam em «Mais opções»
     var gRoom = h('div', null, h('label', { class: 'lbl', style: 'margin-top:14px', htmlFor: id('r') }, 'Divisão da casa ', h('small', { text: '(opcional)' })), room);
     var dateLbl = h('label', { class: 'lbl', htmlFor: id('t') }, 'Data');
@@ -518,6 +554,7 @@
     var chips = ez ? h('div', { class: 'catgrid', role: 'group', 'aria-label': 'Categoria' }) : null;
     if (ez) { cat.hidden = true; desc.placeholder = 'Nota (opcional)'; }
     var form = h('form', { class: 'card', novalidate: true },
+      scanWrap,
       mode ? h('div', null, h('div', { class: 'lbl', style: 'margin-top:0', text: 'Tipo de despesa' }), mode.el) : null,
       h('label', { class: 'lbl', htmlFor: id('v') }, 'Valor'),
       h('div', { class: 'amount' }, value, h('span', { text: '€' })),
@@ -590,8 +627,7 @@
     if (!init.d) date.value = todayStr();
 
     // Ao escrever uma descrição já usada, sugere a categoria/divisão/quem pagou da última vez.
-    if (o.suggest) desc.addEventListener('change', function () {
-      var q = desc.value.trim().toLowerCase();
+    function applySuggest(q) {
       if (!q || cat.value) return;
       var prev = null;
       for (var i = st.all.length - 1; i >= 0; i--) if (st.all[i].s.trim().toLowerCase() === q) { prev = st.all[i]; break; }
@@ -602,7 +638,51 @@
       if (prev.h && conf.rooms.indexOf(prev.h) >= 0) { room.value = prev.h; more.open = true; }
       payer.set(prev.p || conf.joint); setHint(prev.p || conf.joint);
       split.set(prev.x || conf.splitShared);
-    });
+    }
+    if (o.suggest) desc.addEventListener('change', function () { applySuggest(desc.value.trim().toLowerCase()); });
+
+    /* Ler talão: a foto só passa pela memória do telemóvel; fica apenas o que a pessoa confirmar. */
+    function setScan(msg, cls, pct) {
+      scanBox.hidden = false; scanBox.className = 'scanbox' + (cls ? ' ' + cls : ''); scanBox.textContent = '';
+      scanBox.append(h('div', { text: msg }));
+      if (pct != null) scanBox.append(h('div', { class: 'bar' }, h('i', { style: 'width:' + Math.round(pct * 100) + '%' })));
+    }
+    function fitNotes(t) {
+      var max = notes.maxLength > 0 ? notes.maxLength : 200;
+      if (t.length <= max) return { text: t, cut: false };
+      var out = '';
+      t.split('\n').some(function (l) { var n = out + (out ? '\n' : '') + l; if (n.length > max - 2) return true; out = n; });
+      return { text: out + '\n…', cut: true };
+    }
+    function runScan(file) {
+      if (!file) return;
+      scanBtn.disabled = true; setScan('A preparar o leitor…');
+      loadScan()
+        .then(function () { return Ocr.ready(function (p) { setScan('A descarregar o leitor (só da primeira vez): ' + Math.round(p * 100) + ' %', '', p); }); })
+        .then(function () { return Ocr.read(file, function (m) { setScan(m); }); })
+        .then(function (res) { applyScan(Fatura.parse(res.text, { known: factMem() }), res.text); })
+        .catch(function (e) { setScan((e && e.message) || 'Não consegui ler o talão.', 'err'); })
+        .then(function () { scanBtn.disabled = false; scanIn.value = ''; });
+    }
+    function applyScan(r, raw) {
+      var got = [], miss = [];
+      if (r.total != null) { value.value = numStr(r.total); got.push(money(r.total)); } else miss.push('o total');
+      if (r.date) { date.value = r.date; got.unshift(fmtDate(r.date)); } else miss.push('a data');
+      var d = r.store;
+      if (d && r.items.length === 1) d += ' · ' + r.items[0].name;
+      if (d) { desc.value = d.slice(0, 200); got.unshift(r.store); } else miss.push('a loja');
+      var fit = r.notes ? fitNotes(r.notes) : null;
+      if (fit) { notes.value = fit.text; more.open = true; got.push(r.items.length + (r.items.length === 1 ? ' artigo' : ' artigos')); }
+      var cl = isP() ? conf.pcats : conf.cats;
+      if (r.category && cl.indexOf(r.category) >= 0) { cat.value = r.category; syncChips(); }
+      else if (o.suggest && r.store) applySuggest(r.store.toLowerCase());
+      scanInfo = { nif: r.nif, store: r.store };
+      setScan('Li o talão: ' + (got.join(' · ') || 'quase nada') + '. Confirma tudo antes de guardar.' + (miss.length ? ' Não encontrei ' + miss.join(', ') + '.' : '')
+        + (fit && fit.cut ? ' As notas foram encurtadas' + (st.serverV < 7 ? ' (o servidor ainda só guarda 200 letras: atualiza o código da folha para a versão 7).' : '.') : '')
+        + (r.remembered ? ' Loja conhecida: categoria preenchida.' : ''));
+      scanBox.append(h('details', null, h('summary', { text: 'Texto lido' }), h('pre', { text: raw })));
+      err.textContent = '';
+    }
 
     function fail(msg, el) { err.textContent = msg; if (el) el.focus(); return null; }
     function read() {
@@ -622,13 +702,17 @@
       ev.preventDefault();
       if (busy) return;
       var p = read();
+      if (p && scanInfo && scanInfo.nif) {
+        var ds = desc.value.trim(), s0 = scanInfo.store || '';
+        factRemember(scanInfo.nif, (s0 && ds.toLowerCase().indexOf(s0.toLowerCase()) === 0) ? s0 : ds.split(' · ')[0], p.category);
+      }
       if (p) o.onSubmit(p);
     });
     if (o.extra) form.append(h('div', { class: 'btn-row' }, o.extra));
     return {
       el: form,
       setBusy: function (b) { busy = b; submit.disabled = b; submit.textContent = b ? 'A guardar…' : o.submitLabel; },
-      reset: function () { qTouched = false; fill({}); more.open = false; if (hasKeyboard()) value.focus(); },
+      reset: function () { qTouched = false; scanInfo = null; if (scanBox) scanBox.hidden = true; fill({}); more.open = false; if (hasKeyboard()) value.focus(); },
       fill: fill
     };
   }
@@ -661,7 +745,7 @@
     if (sig !== addSig) {
       addSig = sig;
       root.textContent = '';
-      addForm = expenseForm({}, { submitLabel: 'Guardar despesa', suggest: true, onSubmit: submitNew });
+      addForm = expenseForm({}, { submitLabel: 'Guardar despesa', suggest: true, scan: true, onSubmit: submitNew });
       root.append(addForm.el, h('div', { class: 'card', id: 'batchCard', hidden: true }), h('div', { class: 'card', id: 'recentCard' }));
     }
     renderBatchCard();
