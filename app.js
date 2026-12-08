@@ -703,6 +703,7 @@
     function runScan(file) {
       if (!file) return;
       scanBtn.disabled = true; setScan('A preparar o leitor…');
+      try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch (e) {}   // pede ao telemóvel para não apagar o leitor guardado
       loadScan()
         .then(function () { return Ocr.ready(function (p) { setScan('A descarregar o leitor (só da primeira vez): ' + Math.round(p * 100) + ' %', '', p); }); })
         .then(function () { return Ocr.read(file, function (m) { setScan(m); }); })
@@ -722,10 +723,15 @@
       var cl = isP() ? conf.pcats : conf.cats;
       if (r.category && cl.indexOf(r.category) >= 0) { cat.value = r.category; syncChips(); }
       else if (o.suggest && r.store) applySuggest(r.store.toLowerCase());
+      var guessed = '';
+      if (!cat.value && r.store) {
+        guessed = Fatura.suggestCategory(r.store, raw, cl);
+        if (guessed) { cat.value = guessed; syncChips(); }
+      }
       scanInfo = { nif: r.nif, store: r.store };
       setScan('Li o talão: ' + (got.join(' · ') || 'quase nada') + '. Confirma tudo antes de guardar.' + (miss.length ? ' Não encontrei ' + miss.join(', ') + '.' : '')
         + (fit && fit.cut ? ' As notas foram encurtadas' + (st.serverV < 7 ? ' (o servidor ainda só guarda 200 letras: atualiza o código da folha para a versão 7).' : '.') : '')
-        + (r.remembered ? ' Loja conhecida: categoria preenchida.' : ''));
+        + (r.remembered ? ' Loja conhecida: categoria preenchida.' : (guessed ? ' Categoria sugerida: ' + guessed + ' (confirma).' : '')));
       scanBox.append(h('details', null, h('summary', { text: 'Texto lido' }), h('pre', { text: raw })));
       err.textContent = '';
     }

@@ -2,7 +2,7 @@
 // Vai sempre à rede primeiro (com revalidação), por isso uma atualização no GitHub chega
 // aos telemóveis na abertura seguinte, sem ninguém mexer nada.
 // Os dados (despesas) vêm sempre do servidor; não há gravação offline.
-const CACHE = 'despesas-v18';
+const CACHE = 'despesas-v19';
 const OCR_CACHE = 'despesas-ocr-v1';   // modelos do leitor de talões (~24 MB): só se descarregam uma vez, não mudam a cada versão
 const ASSETS = ['./', './index.html', './app.css', './calc.js', './app.js', './ocr.js', './fatura.js', './manifest.webmanifest', './icon-192.png', './icon-512.png', './badge-96.png'];
 

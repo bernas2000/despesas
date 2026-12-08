@@ -17,6 +17,52 @@
     'Kuantokusta', 'Fnac', 'Bertrand', 'Lojas do Cartão', 'Hipertulipa', 'Casa', 'Dunnes', 'Rituals', 'Pandora', 'Swarovski', 'Gato Preto', 'Cortefiel',
     'El Corte Inglés', 'Mc Donalds', 'Burger King', 'Telepizza', 'Padaria Portuguesa', 'Starbucks', 'Pans & Company', 'Go Natural', 'Celeiro', 'Apolónia'];
 
+
+  // Tipo de cada loja → serve para sugerir a categoria (ligada às categorias que a pessoa tem na app).
+  var TYPE_OF = {
+    super: ['Pingo Doce', 'Continente', 'Lidl', 'Aldi', 'Auchan', 'Mercadona', 'Intermarché', 'Minipreço', 'Jumbo', 'Recheio', 'Celeiro', 'Go Natural', 'Apolónia'],
+    out: ['Mc Donalds', 'Burger King', 'Telepizza', 'Padaria Portuguesa', 'Starbucks', 'Pans & Company'],
+    diy: ['Leroy Merlin', 'Brico Depot', 'Bricomarché', 'Aqui Há Obra', 'Maxmat', 'AKI'],
+    furn: ['IKEA', 'Conforama', 'Maisons du Monde', 'Zara Home', 'Action', 'Tiger', 'Flying Tiger', 'Hipertulipa', 'Casa'],
+    tech: ['Worten', 'Fnac', 'MediaMarkt', 'Radio Popular', 'Apple', 'Samsung', 'Xiaomi', 'Dreame', 'Tapo', 'Kuantokusta'],
+    cloth: ['Zara', 'Springfield', 'Parfois', 'Pull&Bear', 'Bershka', 'Stradivarius', 'Massimo Dutti', 'Mango', 'H&M', 'C&A', 'Primark', 'Kiabi', 'Salsa', 'Tezenis',
+      'Calzedonia', 'Intimissimi', 'Cortefiel', 'El Corte Inglés', 'Swarovski', 'Pandora', 'Gato Preto'],
+    sport: ['Decathlon', 'Sport Zone', 'Sports Direct', 'Intersport'],
+    health: ['Farmácia', 'Wells', 'Sephora', 'Douglas', 'Perfumes & Companhia', 'Rituals'],
+    fuel: ['Galp', 'Repsol', 'BP', 'Prio', 'Cepsa'],
+    misc: ['Staples', 'Bertrand', 'Lojas do Cartão', 'Nespresso', 'Dunnes']
+  };
+  // Palavras (sem acentos) que podem aparecer no NOME de uma categoria, por ordem de preferência.
+  var CAT_WORDS = {
+    super: ['supermerc', 'mercearia', 'alimenta', 'compras', 'dia a dia', 'mercado'],
+    out: ['restaur', 'jantar', 'saida', 'comer fora', 'cafe', 'lazer'],
+    diy: ['bricol', 'obras', 'ferrament', 'manuten', 'casa', 'mobil', 'decora'],
+    furn: ['mobil', 'decora', 'casa', 'bricol'],
+    tech: ['eletrodom', 'electrodom', 'tecnolog', 'eletronic', 'casa', 'mobil'],
+    cloth: ['roupa', 'vestu', 'calcad', 'moda'],
+    sport: ['desporto', 'sport', 'roupa', 'lazer'],
+    health: ['saude', 'farmac', 'beleza', 'higiene'],
+    fuel: ['combust', 'gasol', 'transporte', 'carro', 'auto', 'viagem'],
+    misc: ['outro', 'diverso']
+  };
+  // Palavras no nome da loja que denunciam o tipo (quando não está na lista acima).
+  var NAME_HINTS = [[/farm[aá]cia|parafarm/i, 'health'], [/restaur|pizz|caf[eé]\b|pastelaria|padaria|snack|churrasq|sushi|tasca|cervejaria|bar\b|take.?away/i, 'out'],
+    [/supermerc|minimerc|mercearia|hipermerc|talho|peixaria|frutaria/i, 'super'], [/combust|posto|gasolin/i, 'fuel'], [/m[oó]veis|mobili[aá]rio|decora/i, 'furn'],
+    [/bricol|ferragens|constru/i, 'diy'], [/inform[aá]tica|eletr[oó]nic|telem[oó]ve/i, 'tech'], [/moda|cal[cç]ado|sapat|boutique/i, 'cloth']];
+
+  function typeOf(store, text) {
+    var n = norm(store || ''), k, i;
+    for (k in TYPE_OF) for (i = 0; i < TYPE_OF[k].length; i++) if (norm(TYPE_OF[k][i]) === n) return k;
+    for (i = 0; i < NAME_HINTS.length; i++) if (NAME_HINTS[i][0].test(store || '') || NAME_HINTS[i][0].test(String(text || '').split('\n').slice(0, 4).join(' '))) return NAME_HINTS[i][1];
+    return '';
+  }
+  /** Escolhe, entre as categorias da pessoa, a que melhor corresponde ao tipo da loja (ou '' se nenhuma). */
+  function suggestCategory(store, text, cats) {
+    var t = typeOf(store, text), words = CAT_WORDS[t] || [], i, j;
+    for (i = 0; i < words.length; i++) for (j = 0; j < cats.length; j++) if (norm(cats[j]).indexOf(norm(words[i]).replace(/ /g, '')) >= 0) return cats[j];
+    return '';
+  }
+
   function lev(a, b) {
     var m = a.length, n = b.length, i, j, p = [], c;
     for (j = 0; j <= n; j++) p[j] = j;
@@ -191,6 +237,6 @@
     };
   }
 
-  root.Fatura = { parse: parse, nifOk: nifOk };
+  root.Fatura = { parse: parse, nifOk: nifOk, suggestCategory: suggestCategory };
   if (typeof module !== 'undefined' && module.exports) module.exports = root.Fatura;
 })(typeof window !== 'undefined' ? window : globalThis);
