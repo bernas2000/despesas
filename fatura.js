@@ -14,7 +14,7 @@
     'Massimo Dutti', 'Mango', 'H&M', 'C&A', 'Sport Zone', 'Sports Direct', 'Intersport', 'Conforama', 'Maxmat', 'AKI', 'Staples', 'Tiger', 'Flying Tiger',
     'Maisons du Monde', 'Zara Home', 'Kiabi', 'Salsa', 'Tezenis', 'Calzedonia', 'Intimissimi', 'Sephora', 'Perfumes & Companhia', 'Douglas', 'Wells', 'Farmácia',
     'Galp', 'Repsol', 'BP', 'Prio', 'Cepsa', 'Brico Depot', 'Bricomarché', 'Aqui Há Obra', 'Nespresso', 'Apple', 'Samsung', 'Xiaomi', 'Dreame', 'Tapo',
-    'Kuantokusta', 'Fnac', 'Bertrand', 'Lojas do Cartão', 'Hipertulipa', 'Casa', 'Dunnes', 'Rituals', 'Pandora', 'Swarovski', 'Gato Preto', 'Cortefiel',
+    'Kuantokusta', 'Fnac', 'Bertrand', 'Lojas do Cartão', 'Hipertulipa', 'Dunnes', 'Rituals', 'Pandora', 'Swarovski', 'Gato Preto', 'Cortefiel',
     'El Corte Inglés', 'Mc Donalds', 'Burger King', 'Telepizza', 'Padaria Portuguesa', 'Starbucks', 'Pans & Company', 'Go Natural', 'Celeiro', 'Apolónia'];
 
 
@@ -23,7 +23,7 @@
     super: ['Pingo Doce', 'Continente', 'Lidl', 'Aldi', 'Auchan', 'Mercadona', 'Intermarché', 'Minipreço', 'Jumbo', 'Recheio', 'Celeiro', 'Go Natural', 'Apolónia'],
     out: ['Mc Donalds', 'Burger King', 'Telepizza', 'Padaria Portuguesa', 'Starbucks', 'Pans & Company'],
     diy: ['Leroy Merlin', 'Brico Depot', 'Bricomarché', 'Aqui Há Obra', 'Maxmat', 'AKI'],
-    furn: ['IKEA', 'Conforama', 'Maisons du Monde', 'Zara Home', 'Action', 'Tiger', 'Flying Tiger', 'Hipertulipa', 'Casa'],
+    furn: ['IKEA', 'Conforama', 'Maisons du Monde', 'Zara Home', 'Action', 'Tiger', 'Flying Tiger', 'Hipertulipa'],
     tech: ['Worten', 'Fnac', 'MediaMarkt', 'Radio Popular', 'Apple', 'Samsung', 'Xiaomi', 'Dreame', 'Tapo', 'Kuantokusta'],
     cloth: ['Zara', 'Springfield', 'Parfois', 'Pull&Bear', 'Bershka', 'Stradivarius', 'Massimo Dutti', 'Mango', 'H&M', 'C&A', 'Primark', 'Kiabi', 'Salsa', 'Tezenis',
       'Calzedonia', 'Intimissimi', 'Cortefiel', 'El Corte Inglés', 'Swarovski', 'Pandora', 'Gato Preto'],
@@ -35,7 +35,7 @@
   // Palavras (sem acentos) que podem aparecer no NOME de uma categoria, por ordem de preferência.
   var CAT_WORDS = {
     super: ['supermerc', 'mercearia', 'alimenta', 'compras', 'dia a dia', 'mercado'],
-    out: ['restaur', 'jantar', 'saida', 'comer fora', 'cafe', 'lazer'],
+    out: ['restaur', 'jantar', 'saida', 'fora', 'cafe', 'refei', 'lazer'],
     diy: ['bricol', 'obras', 'ferrament', 'manuten', 'casa', 'mobil', 'decora'],
     furn: ['mobil', 'decora', 'casa', 'bricol'],
     tech: ['eletrodom', 'electrodom', 'tecnolog', 'eletronic', 'casa', 'mobil'],
@@ -89,7 +89,7 @@
     var labelled = /\b(nif|nipc|contribuinte|if|n\.?\s?contr)\b/i, pass, i, m, w;
     for (pass = 0; pass < 2; pass++) {
       for (i = 0; i < lines.length; i++) {
-        if (/cliente/i.test(lines[i])) return null;    // o NIF que vem depois de «Cliente» é o de quem compra
+        if (/^\W*cliente\s*[:\-]|\bn\.?i\.?f\.?\s*(do\s*)?cliente|consumidor final|adquirente/i.test(lines[i])) return null;    // o NIF que vem depois disto é o de quem compra
         if (pass === 0 && !labelled.test(lines[i])) continue;
         var runs = lines[i].replace(/(\d)\s(?=\d{3}\b)/g, '$1').match(/\d{9,}/g) || [];
         for (m = 0; m < runs.length; m++) for (w = 0; w + 9 <= runs[m].length; w++) if (nifOk(runs[m].substr(w, 9))) return runs[m].substr(w, 9);
@@ -118,44 +118,80 @@
     return line.replace(/[，、]/g, ',').split(/\s+/).map(amount).filter(function (v) { return v != null; });
   }
 
-  function findTotal(lines) {
-    var c = {}, best = null, top = 0;
+  function findTotal(lines, items) {
+    var c = {}, best = null, top = 0, sum = 0;
     lines.forEach(function (l) {
       if (!/total/i.test(l) || /sub\s*-?\s*total|compras|bonif|n[uú]mero|artigos|desconto|poupan/i.test(l)) return;
       amountsIn(l).forEach(function (v) { c[v] = (c[v] || 0) + 1; });
     });
     Object.keys(c).forEach(function (k) { var v = Number(k); if (c[k] > top || (c[k] === top && v > best)) { top = c[k]; best = v; } });
-    return best;
+    if (best != null) return best;
+    // Sem «Total» (ex.: «Consulta de conta»): subtotal, pagamentos, «a pagar»…
+    (items || []).forEach(function (it) { sum += it.price; });
+    sum = Math.round(sum * 100) / 100;
+    var inPay = 0, pay = {};
+    lines.forEach(function (l) {
+      if (/^\W*pagamentos?\b/i.test(l)) inPay = 3;
+      var isPay = inPay > 0 || /sub\s*-?\s*total|a pagar|conta extra|numer[aá]rio|multibanco|mbway|cart[aã]o|visa|mastercard|dinheiro/i.test(l);
+      if (inPay > 0) inPay--;
+      if (!isPay || /troco|iva|incid/i.test(l)) return;
+      amountsIn(l).forEach(function (v) { pay[v] = (pay[v] || 0) + 1; });
+    });
+    var keys = Object.keys(pay).map(Number);
+    var match = keys.filter(function (v) { return items && items.length && Math.abs(v - sum) < 0.015; });
+    if (match.length) return match[0];
+    keys.forEach(function (v) { if (pay[v] > top || (pay[v] === top && v > best)) { top = pay[v]; best = v; } });
+    if (best != null) return best;
+    return items && items.length ? sum : null;
   }
 
-  function findStore(lines, known) {
-    var head = lines.slice(0, 12).join(' \n ') + ' \n ' + lines.join(' \n ');
-    var words = head.split(/[\s\n,;:/()]+/).filter(function (w) { return w.length >= 3; }).map(norm);
-    var bestChain = null, bestD = 99;
-    CHAINS.forEach(function (ch) {
-      var n = norm(ch);
-      if (n.length < 4) { if (words.indexOf(n) >= 0 && bestD > 0) { bestChain = ch; bestD = 0; } return; }
-      var limit = n.length >= 7 ? 2 : 1;
-      words.forEach(function (w) {
-        if (Math.abs(w.length - n.length) > 2 && w.indexOf(n) < 0) return;
-        var d = w.indexOf(n) >= 0 ? 0 : lev(w, n);
-        if (d <= limit && d < bestD) { bestChain = ch; bestD = d; }
+  var VENUE = /^\W*(bar|restaurante|caf[eé]|pastelaria|snack[- ]?bar|pizzaria|cervejaria|tasca|padaria|esplanada|gelataria|hamburgueria|churrasqueira|marisqueira|taberna)\b/i;
+
+  function findStore(lines) {
+    var head = lines.slice(0, 8), toks = [], all = [];
+    function addTokens(arr, list) {
+      arr.forEach(function (l) {
+        var w = l.split(/[\s,;:/()]+/).map(norm).filter(function (x) { return x.length >= 2; });
+        w.forEach(function (x, k) { list.push(x); if (k + 1 < w.length) list.push(x + w[k + 1]); });
       });
+    }
+    addTokens(head, toks); addTokens(lines, all);
+    var best = null, bestD = 99;
+    CHAINS.forEach(function (ch) {
+      var n = norm(ch), limit = n.length >= 8 ? 2 : n.length >= 6 ? 1 : 0;
+      toks.forEach(function (w) {          // cabeçalho: tolera 1–2 letras trocadas nas marcas compridas
+        if (Math.abs(w.length - n.length) > 2) return;
+        var d = (n.length >= 5 && w.indexOf(n) >= 0) ? 0 : lev(w, n);
+        if (d <= limit && d < bestD) { best = ch; bestD = d; }
+      });
+      if (n.length >= 6 && bestD > 0) all.forEach(function (w) { if (w.indexOf(n) >= 0) { best = ch; bestD = 0; } });   // resto do talão: só correspondência exata
     });
-    if (bestChain) return bestChain;
-    var skip = /fatura|original|duplicado|nif|contribuinte|cliente|www\.|\.com|\.pt|lda|s\.a\.|sociedade|unipessoal|rua|avenida|av\.|telefone|tel\b|loja|estabelecimento|^\W*\d/i;
-    for (var i = 0; i < Math.min(lines.length, 6); i++) {
-      var t = lines[i].replace(/[^A-Za-zÀ-ÿ0-9 &'.-]/g, ' ').replace(/\s+/g, ' ').trim();
-      if ((t.match(/[A-Za-zÀ-ÿ]/g) || []).length >= 4 && !skip.test(t)) return titleCase(t);
+    if (best) return best;
+    var skip = /fatura|original|duplicado|consulta de conta|nif|contribuinte|cliente|www\.|\.com|\.pt|lda|s\.a\.|sociedade|unipessoal|rua|avenida|av\.|telefone|tel\b|loja|estabelecimento|^\W*\d/i, i, t;
+    for (i = 0; i < head.length; i++) {      // «Bar do Lago», «Restaurante X»…: o estabelecimento onde se pagou
+      t = cleanTitle(head[i]);
+      if (VENUE.test(t) && letters(t) >= 4) return titleCase(t);
+    }
+    for (i = 0; i < Math.min(lines.length, 6); i++) {
+      t = cleanTitle(lines[i]);
+      if (letters(t) >= 4 && !skip.test(t)) return titleCase(t);
     }
     return '';
+  }
+  function cleanTitle(l) {
+    var t = l.replace(/[^A-Za-zÀ-ÿ0-9 &'.-]/g, ' ').replace(/\s+/g, ' ').trim();
+    return t.replace(/(\s+\d{1,3})+$/, '').trim();   // «BAR DO LAGO 20» → «BAR DO LAGO» (número solto do OCR)
   }
 
   function titleCase(s) {
     var w = s.split(/(\s+)/), up = 0, all = 0;
     w.forEach(function (t) { if (letters(t) >= 2) { all++; if (t === t.toUpperCase()) up++; } });
     if (!all || up * 2 < all) return s;     // só mexe se a maioria estiver em MAIÚSCULAS
-    return w.map(function (t) { return letters(t) >= 2 && t === t.toUpperCase() ? t.charAt(0) + t.slice(1).toLowerCase() : t; }).join('');
+    return w.map(function (t, k) {
+      if (letters(t) < 2 || t !== t.toUpperCase()) return t;
+      var low = t.toLowerCase();
+      return k > 0 && /^(de|do|da|dos|das|e)$/.test(low) ? low : t.charAt(0) + t.slice(1).toLowerCase();
+    }).join('');
   }
 
   /* ---------- artigos ---------- */
@@ -175,7 +211,7 @@
       if (/^\d+[x×*]$|^[x×*]\d+$/i.test(t)) return false;
       return true;
     });
-    while (toks.length && /^\d{1,3}$/.test(toks[0])) toks.shift();         // «17» à cabeça, quantidade/linha
+    while (toks.length && (/^\d{1,3}$/.test(toks[0]) || /^[A-Za-z]$/.test(toks[0]))) toks.shift();   // «17» ou «S» à cabeça (quantidade/lixo do OCR)
     while (toks.length && /^[A-Z]$/.test(toks[toks.length - 1])) toks.pop(); // letra do IVA no fim
     s = toks.join(' ').replace(/^[^A-Za-zÀ-ÿ0-9]+|[^A-Za-zÀ-ÿ0-9)]+$/g, '').replace(/\s+/g, ' ').trim();
     return s;
@@ -185,7 +221,7 @@
   function findItems(lines) {
     // zona dos artigos: depois do cabeçalho «Artigo(s)/Descrição» (ou da linha da data), até ao «Total»
     var start = -1, end = lines.length, i;
-    for (i = 0; i < lines.length; i++) if (/^\W*(artigos?|descri[cç][aã]o|designa[cç][aã]o)\b/i.test(lines[i])) { start = i; break; }
+    for (i = 0; i < lines.length; i++) if (/^\W*(artigos?|descri[cç][aã]o|designa[cç][aã]o)\b/i.test(lines[i]) || (/descri[cç][aã]o|designa[cç][aã]o/i.test(lines[i]) && /\b(qtd|qt|quant\w*|valor|pre[cç]o|iva)\b/i.test(lines[i]))) { start = i; break; }
     if (start < 0) for (i = 0; i < lines.length; i++) if (/\d{1,2}[-\/.]\d{1,2}[-\/.]\d{4}|\d{4}-\d{2}-\d{2}/.test(lines[i])) { start = i; break; }
     for (i = start + 1; i < lines.length; i++) if (/^\W*(sub\s*-?\s*)?total\b|a pagar/i.test(lines[i])) { end = i; break; }
     var zone = lines.slice(start + 1, end), items = [], pending = null;
@@ -203,10 +239,10 @@
         if (letters(extra) >= 3) prev.name += ' ' + extra;
         continue;
       }
-      var name = cleanName(l), p = priceOf(l);
+      var name = cleanName(l), p = priceOf(l), qm = /^\W*(\d{1,3})[,.]00\s+(?=[A-Za-zÀ-ÿ])/.exec(l);   // «3,00 CAFE…» = 3 unidades
       if (p != null) {
         if (letters(name) < 3 && pending) { name = pending; }
-        if (letters(name) >= 3) items.push({ name: name, price: p, qty: 1 });
+        if (letters(name) >= 3) items.push({ name: name, price: p, qty: qm ? Number(qm[1]) : 1 });
         pending = null;
       } else if (letters(name) >= 3) {
         // sem preço: ou é o nome do artigo da linha seguinte (só código + preço), ou continua o anterior
@@ -229,10 +265,10 @@
     var lines = String(text || '').split('\n').map(function (l) { return l.trim(); }).filter(Boolean);
     var nif = findNif(lines), memo = nif && opt.known ? opt.known[nif] : null;
     var items = findItems(lines);
-    var store = (memo && memo.s) || findStore(lines, opt.known);
+    var store = (memo && memo.s) || findStore(lines);
     var notes = items.map(function (it) { return (it.qty > 1 ? it.qty + '× ' : '') + it.name + ' — ' + fmt(it.price) + ' €'; }).join('\n');
     return {
-      store: store, nif: nif, date: findDate(text, today), total: findTotal(lines),
+      store: store, nif: nif, date: findDate(text, today), total: findTotal(lines, items),
       items: items, notes: notes, category: memo ? memo.c : '', remembered: !!memo
     };
   }

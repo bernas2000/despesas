@@ -518,12 +518,21 @@
             h('button', { type: 'button', class: 'camlink', text: 'Cancelar', onclick: function () { end(null); } }),
             shot,
             h('button', { type: 'button', class: 'camlink', text: 'Galeria', onclick: function () { end('gallery'); } })));
-        shot.addEventListener('click', function () {
+        // Foto «a sério» da câmara (focagem e resolução totais), que também não vai para a galeria; se o telemóvel não suportar, usa uma imagem do vídeo.
+        var track = stream.getVideoTracks()[0], still = null;
+        try { if (window.ImageCapture && track) still = new ImageCapture(track); } catch (e) { still = null; }
+        try { if (track && track.applyConstraints) track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }).catch(function () {}); } catch (e) {}
+        function fromVideo() {
           var w = video.videoWidth, hh = video.videoHeight;
-          if (!w || !hh) return;
+          if (!w || !hh) { shot.disabled = false; return; }
           var c = document.createElement('canvas'); c.width = w; c.height = hh;
           c.getContext('2d').drawImage(video, 0, 0, w, hh);
           c.toBlob(function (b) { c.width = c.height = 1; end(b || null); }, 'image/jpeg', 0.92);
+        }
+        shot.addEventListener('click', function () {
+          shot.disabled = true;
+          if (still && still.takePhoto) still.takePhoto().then(function (b) { if (b && b.size) end(b); else fromVideo(); }, fromVideo);
+          else fromVideo();
         });
         document.addEventListener('keydown', onKey);
         document.body.append(ov);
