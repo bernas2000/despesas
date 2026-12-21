@@ -2147,7 +2147,7 @@
         value.value = T.value === '' || T.value == null ? '' : numStr(T.value);
         var date = h('input', { id: 'td' + n, type: 'date' });
         date.value = T.d || todayStr();
-        var note = h('input', { id: 'tn' + n, type: 'text', autocomplete: 'off', maxLength: 200 });
+        var note = h('textarea', { id: 'tn' + n, rows: 2, autocomplete: 'off', maxLength: 200, style: 'min-height:64px' });
         note.value = existing ? (T.n || '') : 'Acerto de contas';
         var err = h('div', { class: 'err-inline', role: 'alert' });
         var submit = h('button', { class: 'primary', type: 'submit', text: existing ? 'Guardar alterações' : 'Registar transferência' });
