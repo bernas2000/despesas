@@ -270,7 +270,7 @@
       headers: { 'Content-Type': 'text/plain;charset=utf-8' }, // sem «preflight» CORS
       body: JSON.stringify({ token: CFG.t, fn: fn, args: args || [] })
     }).then(function (r) { return r.json(); }, function () {
-      throw new Error('Sem ligação ao servidor. Tens internet?');
+      var ne = new Error('Sem ligação ao servidor. Tens internet?'); ne.net = true; throw ne;
     }).then(function (r) {
       if (r && r.ok) return r.v;
       var e = new Error((r && r.error) || 'Erro do servidor.'); e.code = r && r.code; throw e;
@@ -807,8 +807,9 @@
       addSig = sig;
       root.textContent = '';
       addForm = expenseForm({}, { submitLabel: 'Guardar despesa', suggest: true, scan: true, onSubmit: submitNew });
-      root.append(addForm.el, h('div', { class: 'card', id: 'batchCard', hidden: true }), h('div', { class: 'card', id: 'recentCard' }));
+      root.append(addForm.el, h('div', { class: 'card', id: 'pendCard', hidden: true }), h('div', { class: 'card', id: 'batchCard', hidden: true }), h('div', { class: 'card', id: 'recentCard' }));
     }
+    renderPending();
     renderBatchCard();
     renderRecent();
   }
@@ -837,6 +838,7 @@
   }
 
   function submitNew(p) {
+    if (navigator.onLine === false) { qPush(p, false); addForm.reset(); return; }   // sem rede: nem tenta
     addForm.setBusy(true);
     call('addExpense', [Object.assign({}, p, { all: true, by: ui.me || '' })], function (r) {
       addForm.setBusy(false);
@@ -844,8 +846,87 @@
       addForm.reset();
       var added = r.data ? st.all.filter(function (e) { return e.r === r.row; })[0] : null;
       toast('Guardado ✓  ' + r.summary, added ? { action: { label: 'Desfazer', fn: function () { undoAdd(added); } } } : null);
-    }, function (e) { addForm.setBusy(false); handleErr(e); });
+    }, function (e) {
+      addForm.setBusy(false);
+      if (e && e.net) { qPush(p, true); addForm.reset(); return; }   // a rede falhou a meio: guarda aqui e tenta mais tarde
+      handleErr(e);
+    });
   }
+
+  /* ====================== fila sem rede ======================
+   * Sem rede (ou se a ligação cai ao gravar), a despesa fica neste telemóvel e sobe sozinha quando houver internet.
+   * «maybe» = o pedido pode ter chegado à folha sem a resposta voltar: antes de reenviar, vê se já lá está. */
+  var QKEY = 'despesas.q.v1', qBusy = false;
+  function qGet() { var q = lsGet(QKEY); return Array.isArray(q) ? q : []; }
+  function qSet(q) { if (q.length) lsSet(QKEY, q); else lsDel(QKEY); }
+  function qSame(e, p) { return e.d === p.date && e.c === p.category && e.s === p.desc && Math.abs(e.v - p.value) < 0.005 && (e.p || '') === (p.payer || ''); }
+  function qCount(p) { return st.all.filter(function (e) { return qSame(e, p); }).length; }
+  function qPush(p, maybe) {
+    var q = qGet();
+    q.push({ id: Date.now() + '' + Math.floor(Math.random() * 1000), p: p, at: Date.now(), maybe: !!maybe, before: qCount(p) });
+    qSet(q);
+    renderPending();
+    toast('Sem rede: guardada neste telemóvel. Sobe sozinha quando houver internet.');
+  }
+  function qFlush(manual) {
+    if (qBusy || !CFG) return;
+    var q = qGet().filter(function (i) { return !i.bad; });
+    if (!q.length) { if (manual) toast('Nada por enviar.'); return; }
+    if (navigator.onLine === false) { if (manual) toast('Ainda sem rede.', { err: true }); return; }
+    qBusy = true; renderPending();
+    var sent = 0, drop = function (id) { qSet(qGet().filter(function (i) { return i.id !== id; })); };
+    function next() {
+      var it = qGet().filter(function (i) { return !i.bad; })[0];
+      if (!it) return done();
+      ownUntil = Date.now() + 20000;
+      return api('addExpense', [Object.assign({}, it.p, { by: ui.me || '' })]).then(function () {
+        drop(it.id); sent++; return next();
+      }, function (e) {
+        if (e && e.net) {   // caiu outra vez: pode ter chegado mesmo assim
+          var all = qGet(); all.forEach(function (i) { if (i.id === it.id) { i.maybe = true; i.before = qCount(it.p); } }); qSet(all);
+          return done(true);
+        }
+        if (e && e.code === 'AUTH') { qBusy = false; showSetup('O código de acesso já não é válido. Pede um link novo.'); return; }
+        var all2 = qGet(); all2.forEach(function (i) { if (i.id === it.id) i.bad = errMsg(e); }); qSet(all2);   // recusada pelo servidor: não bloqueia as outras
+        return next();
+      });
+    }
+    function done(failed) {
+      qBusy = false; renderPending();
+      if (sent) toast('Enviadas ' + sent + (sent === 1 ? ' despesa guardada sem rede ✓' : ' despesas guardadas sem rede ✓'));
+      else if (failed && manual) toast('Ainda sem ligação ao servidor.', { err: true });
+      return refresh();
+    }
+    // 1.º: o que pode já estar na folha (resposta perdida) confirma-se antes de reenviar
+    var chain = Promise.resolve();
+    if (q.some(function (i) { return i.maybe; })) {
+      chain = api('getAll').then(function (d) {
+        applyData(d);
+        qSet(qGet().filter(function (i) { return !(i.maybe && qCount(i.p) > i.before); }));
+      }, function () {});
+    }
+    chain.then(next);
+  }
+  function renderPending() {
+    var c = $('#pendCard');
+    if (!c) return;
+    var q = qGet();
+    c.textContent = '';
+    c.hidden = !q.length;
+    if (!q.length) return;
+    var okN = q.filter(function (i) { return !i.bad; }).length;
+    c.append(h('div', { class: 'card-h' }, h('div', null,
+      h('div', { class: 'card-t', text: 'Por enviar · ' + q.length }),
+      h('div', { class: 'card-sub', text: okN ? 'Guardadas neste telemóvel. Sobem sozinhas quando houver internet.' : 'O servidor recusou estas. Apaga-as e lança-as de novo.' }))));
+    q.forEach(function (i) {
+      c.append(h('div', { class: 'xrow', style: 'cursor:default' },
+        h('span', { class: 'xl' }, h('span', { class: 'xt', text: i.p.desc }), h('span', { class: 'xs', text: fmtDate(i.p.date) + ' · ' + i.p.category + (i.bad ? ' · ' + i.bad : '') })),
+        h('span', { class: 'xv' + (i.p.value < 0 ? ' neg' : ''), text: money(i.p.value) }),
+        h('button', { type: 'button', class: 'ghost sm danger', text: 'Apagar', style: 'margin-left:8px', onclick: function () { qSet(qGet().filter(function (x) { return x.id !== i.id; })); renderPending(); } })));
+    });
+    if (okN) c.append(h('button', { type: 'button', class: 'ghost block', text: qBusy ? 'A enviar…' : 'Enviar agora', disabled: qBusy, onclick: function () { qFlush(true); } }));
+  }
+  window.addEventListener('online', function () { qFlush(); });
   function undoAdd(e) {
     call('deleteExpense', [e.r, orig(e)], function (r) { applyData(r.data); toast('Anulado'); });
   }
@@ -2348,18 +2429,20 @@
     var cached = lsGet(CACHE);
     if (cached && cached.cfg && cached.exp) applyData(cached, true); // abre já com os últimos números
     else renderAll();
-    refresh();
+    refresh().then(function () { qFlush(); });
   } else {
     showSetup('');
   }
 
   // Ao voltar à app, atualiza se os dados já têm algum tempo.
   document.addEventListener('visibilitychange', function () {
+    if (document.visibilityState === 'visible' && CFG) qFlush();
     if (document.visibilityState === 'visible' && CFG && !busy && !sheetStack.length && Date.now() - st.fetchedAt > 45000) refresh();
   });
 
   // Com a app aberta, vai ver se há despesas novas de minuto a minuto (sem mexer no que estás a escrever).
   setInterval(function () {
+    if (CFG && document.visibilityState === 'visible') qFlush();
     var a = document.activeElement, typing = a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName);
     if (document.visibilityState === 'visible' && CFG && st.loaded && !busy && !sheetStack.length && !typing && st.tab !== 'set' && Date.now() - st.fetchedAt > 55000) refresh();
   }, 20000);

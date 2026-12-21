@@ -1,8 +1,8 @@
 // Service worker mínimo: guarda a "casca" da app para abrir depressa e mesmo sem rede.
 // Vai sempre à rede primeiro (com revalidação), por isso uma atualização no GitHub chega
 // aos telemóveis na abertura seguinte, sem ninguém mexer nada.
-// Os dados (despesas) vêm sempre do servidor; não há gravação offline.
-const CACHE = 'despesas-v20';
+// Os dados vêm do servidor; sem rede, as despesas novas ficam guardadas no telemóvel (fila) e sobem sozinhas.
+const CACHE = 'despesas-v21';
 const OCR_CACHE = 'despesas-ocr-v1';   // modelos do leitor de talões (~24 MB): só se descarregam uma vez, não mudam a cada versão
 const ASSETS = ['./', './index.html', './app.css', './calc.js', './app.js', './ocr.js', './fatura.js', './manifest.webmanifest', './icon-192.png', './icon-512.png', './badge-96.png'];
 
