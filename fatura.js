@@ -273,6 +273,16 @@
     };
   }
 
-  root.Fatura = { parse: parse, nifOk: nifOk, suggestCategory: suggestCategory };
+  /** Marca conhecida dentro de uma lista de palavras em maiúsculas («PINGO», «DOCE», «ESTARREJA») ou ''. */
+  function chain(ws) {
+    var j = '|' + ws.map(norm).join('|') + '|', best = '';
+    CHAINS.forEach(function (c) {
+      var n = '|' + c.split(/\s+/).map(norm).join('|') + '|', g = '|' + norm(c) + '|';
+      if ((j.indexOf(n) >= 0 || (norm(c).length >= 4 && j.indexOf(g) >= 0)) && c.length > best.length) best = c;
+    });
+    return best;
+  }
+
+  root.Fatura = { parse: parse, nifOk: nifOk, suggestCategory: suggestCategory, chain: chain };
   if (typeof module !== 'undefined' && module.exports) module.exports = root.Fatura;
 })(typeof window !== 'undefined' ? window : globalThis);

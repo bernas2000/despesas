@@ -540,21 +540,275 @@
       }, reject);
     });
   }
-  var scanLoad = null;
+  var jsLoad = {};
+  function js(src) {
+    return jsLoad[src] = jsLoad[src] || new Promise(function (res, rej) {
+      var el = document.createElement('script');
+      el.src = src; el.onload = res;
+      el.onerror = function () { delete jsLoad[src]; el.remove(); rej(new Error('Não consegui carregar esta parte da app (sem rede?).')); };
+      document.head.appendChild(el);
+    });
+  }
   function scanSupported() { return typeof WebAssembly === 'object' && !!document.createElement('canvas').getContext; }
-  function loadScan() {
-    if (window.Ocr && window.Fatura) return Promise.resolve();
-    if (scanLoad) return scanLoad;
-    function js(src) {
-      return new Promise(function (res, rej) {
-        var el = document.createElement('script');
-        el.src = src; el.onload = res;
-        el.onerror = function () { rej(new Error('Não consegui carregar o leitor (sem rede?).')); };
-        document.head.appendChild(el);
+  function loadScan() { return Promise.all([js('ocr.js'), js('fatura.js')]); }
+
+  /* ====================== voz ======================
+   * O telemóvel passa a voz a texto e a app percebe a frase (voz.js). O texto fica à vista e pode ser corrigido. */
+  var VOZKEY = 'despesas.voz.v1';
+  function voiceBox(onResult) {
+    var SR = window.SpeechRecognition || window.webkitSpeechRecognition, rec = null, on = false, heard = '';
+    var ic = h('span'); ic.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>';
+    var lab = h('span', { text: 'Dizer despesa' });
+    var btn = h('button', { type: 'button', class: 'ghost scanbtn voicebtn' }, ic, lab);
+    var txt = h('textarea', { rows: 2, autocomplete: 'off', maxLength: 300, 'aria-label': 'Frase da despesa', placeholder: 'ex.: 12 euros e 50 no Continente, ontem, paguei eu' });
+    var msg = h('div', { class: 'hint', role: 'status' });
+    var go = h('button', { type: 'button', class: 'ghost sm', text: 'Preencher', onclick: function () { understand(txt.value); } });
+    var box = h('div', { class: 'scanbox voicebox', hidden: true }, txt, h('div', { class: 'vrow' }, msg, go));
+    function say(t, bad) { msg.textContent = t; box.classList.toggle('err', !!bad); }
+    function live(v) { on = v; btn.classList.toggle('on', v); btn.setAttribute('aria-pressed', String(v)); lab.textContent = v ? 'A ouvir… (parar)' : 'Dizer despesa'; }
+    function understand(t) {
+      t = String(t || '').trim();
+      if (!t) { say('Não ouvi nada. Tenta outra vez ou escreve a frase.', true); return; }
+      Promise.all([js('fatura.js'), js('extrato.js'), js('voz.js')]).then(function () {
+        var miss = onResult(Voz.parse(t, { today: todayStr(), cats: conf.cats, pcats: personalOn() ? conf.pcats : [], p1: conf.p1, p2: conf.p2, joint: conf.joint, me: ui.me ? myName() : '', mem: Extrato.history(st.all) }));
+        say(miss.length ? 'Preenchi o que percebi. Falta ' + miss.join(' e ') + '.' : 'Preenchido. Confirma e guarda.');
+      }).catch(function (e) { say(errMsg(e), true); });
+    }
+    function typed(m) { box.hidden = false; say(m); txt.focus(); }
+    function start() {
+      box.hidden = false; txt.value = ''; heard = '';
+      rec = new SR(); rec.lang = 'pt-PT'; rec.interimResults = true; rec.continuous = false; rec.maxAlternatives = 1;
+      var failed = '';
+      rec.onresult = function (ev) { var t = ''; for (var i = 0; i < ev.results.length; i++) t += ev.results[i][0].transcript; heard = t; txt.value = t; };
+      rec.onerror = function (ev) { failed = ev.error || 'erro'; };
+      rec.onend = function () {
+        live(false); rec = null;
+        if (heard) return understand(heard);
+        if (failed === 'not-allowed' || failed === 'service-not-allowed') typed('Sem acesso ao microfone. Dá essa permissão nas definições do Chrome, ou usa o microfone do teclado aqui.');
+        else if (failed === 'network') typed('O reconhecimento de voz precisa de internet. Podes usar o microfone do teclado aqui.');
+        else if (failed === 'aborted') say('');
+        else say('Não ouvi nada. Carrega e fala logo a seguir.', true);
+      };
+      // Se o telemóvel conseguir transcrever sozinho, o som não sai daqui.
+      var ready = Promise.resolve();
+      if (SR.available && 'processLocally' in rec) ready = Promise.race([
+        SR.available({ langs: ['pt-PT'], processLocally: true }).then(function (a) { if (a === 'available' && rec) rec.processLocally = true; }, function () {}),
+        new Promise(function (r) { setTimeout(r, 400); })]);
+      ready.then(function () { if (!rec) return; try { rec.start(); live(true); say('Diz o valor, onde foi e, se quiseres, quando e quem pagou.'); } catch (e) { rec = null; live(false); typed('Não consegui ligar o microfone. Usa o do teclado aqui.'); } });
+    }
+    btn.addEventListener('click', function () {
+      if (on && rec) { rec.stop(); return; }
+      if (!SR) { typed('Este browser não tem reconhecimento de voz. Carrega no microfone do teclado e dita a frase aqui.'); return; }
+      if (!lsGet(VOZKEY)) {   // da primeira vez, diz para onde vai o som
+        box.hidden = false; say('');
+        var ask = h('div', null, h('div', { text: 'Para passar a voz a texto, o Chrome pode enviar o som para a Google. A app não guarda nem envia o som. Se preferires, escreve a frase ou dita-a com o microfone do teclado.' }),
+          h('div', { class: 'btn-row' },
+            h('button', { type: 'button', class: 'ghost sm', text: 'Prefiro escrever', onclick: function () { ask.remove(); typed('Escreve ou dita com o teclado e carrega em Preencher.'); } }),
+            h('button', { type: 'button', class: 'ghost sm', text: 'Usar o microfone', onclick: function () { lsSet(VOZKEY, 1); ask.remove(); start(); } })));
+        if (!$('.btn-row', box)) box.insertBefore(ask, box.firstChild);
+        return;
+      }
+      start();
+    });
+    txt.addEventListener('keydown', function (ev) { if (ev.key === 'Enter' && !ev.shiftKey) { ev.preventDefault(); understand(txt.value); } });
+    return { btn: btn, box: box };
+  }
+
+  /* ====================== importar extrato ======================
+   * O ficheiro é lido neste telemóvel (extrato.js). Cada despesa guardada leva nas notas «Banco: …»: é com isso que,
+   * no mês seguinte e em qualquer dos telemóveis, a app reconhece a loja e percebe o que já foi lançado. */
+  var IGNKEY = 'despesas.ign.v1', imp = null;
+  function ignKey(t) { return Extrato.words(t).slice(0, 4).join(' '); }
+
+  function openImport(file) {
+    imp = { acct: ui.impAcct === 'me' ? 'me' : 'joint', res: null, sec: 0, items: [], busy: false, msg: '', bad: false, mask: '' };
+    pushSheet({ kind: 'import', title: 'Importar extrato', render: function (body) { imp.body = body; drawImport(); if (file) { var f = file; file = null; impRead(f); } } });
+  }
+  function impOwner() { return imp.acct === 'me' ? myName() : ''; }
+  function impCats() { return imp.acct === 'me' && personalOn() ? conf.cats.concat(conf.pcats) : conf.cats; }
+
+  function impRead(file) {
+    if (!file || imp.busy) return;
+    var me = imp;
+    imp.busy = true; imp.bad = false; imp.mask = ''; imp.msg = 'A ler o extrato…'; drawImport();
+    Promise.all([js('fatura.js'), js('extrato.js')]).then(function () { return Extrato.read(file); }).then(function (r) {
+      if (imp !== me) return;
+      imp.busy = false; imp.msg = ''; imp.res = r; imp.sec = 0; impBuild(); drawImport();
+    }).catch(function (e) {
+      if (imp !== me) return;
+      imp.busy = false; imp.bad = true; imp.msg = errMsg(e); imp.mask = (e && e.mask) || ''; drawImport();
+    });
+  }
+
+  /** Decide, para cada movimento: despesa nova, já lançada ou a deixar de fora. */
+  function impBuild() {
+    var rows = imp.res.sections[imp.sec].rows, mem = Extrato.history(st.all), cats = impCats(), ign = lsGet(IGNKEY) || {};
+    var names = [conf.p1, conf.p2], dup = Extrato.match(rows, st.all, { payer: impOwner() });
+    imp.items = rows.map(function (r, i) {
+      var g = Extrato.predict(r.t, mem, { cats: cats }), why = Extrato.skip(r, names);
+      var it = { r: r, c: g.c, s: g.s, x: g.x, h: g.h, level: g.level, on: true, kind: 'new', key: ignKey(r.t) };
+      if (dup[i]) { it.kind = 'dup'; it.dup = dup[i]; it.on = false; }
+      else if (why) { it.kind = 'skip'; it.why = why; it.on = false; }
+      else if (ign[it.key]) { it.kind = 'skip'; it.why = 'deixaste de fora da última vez'; it.on = false; }
+      return it;
+    });
+  }
+  function impPayload(it) {
+    var me = impOwner(), pers = me && isPers(it.c) && conf.cats.indexOf(it.c) < 0;
+    return {
+      date: it.r.d, value: Math.round(-it.r.v * 100) / 100, desc: (it.s || '').trim() || it.c, category: it.c, payer: me,
+      split: pers ? (same(me, conf.p1) ? conf.splitP1 : conf.splitP2) : (it.x || ''), room: !pers && it.h && conf.rooms.indexOf(it.h) >= 0 ? it.h : '',
+      notes: Extrato.noteFor(it.r.t)
+    };
+  }
+
+  function drawImport() {
+    var body = imp.body;
+    if (!body || !body.isConnected) return;
+    body.textContent = '';
+    var fi = h('input', { type: 'file', hidden: true, accept: '.pdf,.xlsx,.csv,.txt,application/pdf,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv', 'aria-label': 'Ficheiro do extrato' });
+    fi.addEventListener('change', function () { impRead(fi.files && fi.files[0]); });
+    var acct = segCtl('imp', [conf.joint, 'Conta de ' + myName()], imp.acct === 'me' ? 'Conta de ' + myName() : conf.joint, function (v) {
+      imp.acct = same(v, conf.joint) ? 'joint' : 'me'; ui.impAcct = imp.acct; lsSet(UIKEY, ui); if (imp.res) { impBuild(); drawImport(); } else drawImport();
+    });
+    var top = h('div', { class: 'card stack' }, h('div', null, h('div', { class: 'lbl', style: 'margin-top:0', text: 'De que conta é o extrato' }), acct.el));
+    body.append(top);
+    if (!imp.res) {
+      top.append(
+        h('div', { class: 'hint', text: imp.acct === 'me' ? 'As despesas ficam pagas por ' + myName() + ': podes pô-las como pessoais ou da casa.' : 'As despesas ficam como pagas pela conta conjunta.' }),
+        h('button', { type: 'button', class: 'primary', disabled: imp.busy, text: imp.busy ? 'A ler…' : 'Escolher ficheiro (PDF ou Excel)', onclick: function () { fi.click(); } }), fi,
+        imp.msg ? h('div', { class: imp.bad ? 'err-inline' : 'hint', role: 'status', text: imp.msg }) : null,
+        h('div', { class: 'hint', text: 'O extrato é lido neste telemóvel e não é guardado nem enviado. Só segue para a vossa folha o que confirmares a seguir. Também podes partilhar o PDF da app do banco para «Despesas».' }));
+      if (imp.mask) top.append(h('details', null, h('summary', { text: 'Ajudar a corrigir' }),
+        h('div', { class: 'hint', text: 'Isto mostra só o desenho do ficheiro, com letras trocadas por x e algarismos por 9. Podes copiar e enviar ao Claude.' }),
+        h('pre', { class: 'maskpre', text: imp.mask }),
+        h('button', { type: 'button', class: 'ghost sm', text: 'Copiar', onclick: function () { navigator.clipboard.writeText(imp.mask).then(function () { toast('Copiado ✓'); }, function () {}); } })));
+      return;
+    }
+
+    var sec = imp.res.sections[imp.sec], n = { 'new': [], dup: [], skip: [] };
+    imp.items.forEach(function (it) { n[it.kind].push(it); });
+    if (imp.res.sections.length > 1) {
+      var ss = h('select', { 'aria-label': 'Conta dentro do extrato' });
+      imp.res.sections.forEach(function (x, i) { ss.append(h('option', { value: String(i), text: (x.name || 'Conta ' + (i + 1)) + ' · ' + x.rows.length + ' movimentos' })); });
+      ss.value = String(imp.sec);
+      ss.addEventListener('change', function () { imp.sec = +ss.value; impBuild(); drawImport(); });
+      top.append(h('div', null, h('div', { class: 'lbl', text: 'O extrato tem várias contas' }), ss));
+    }
+    var ds = sec.rows.map(function (r) { return r.l; }).sort();
+    top.append(h('div', null,
+      h('div', { class: 'card-t', text: (imp.res.bank ? imp.res.bank + ' · ' : '') + fmtDate(ds[0]) + ' a ' + fmtDate(ds[ds.length - 1]) }),
+      h('div', { class: 'card-sub', text: sec.rows.length + ' movimentos: ' + n['new'].length + ' para lançar, ' + n.dup.length + ' já lançados, ' + n.skip.length + ' de fora' }),
+      h('div', { class: sec.ok === false ? 'err-inline' : 'hint', text: sec.ok ? '✓ Os valores batem certo com o saldo do banco.' : sec.ok === false ? 'Atenção: os valores lidos não batem certo com o saldo do banco. Confere-os antes de guardar.' : 'O ficheiro não traz o saldo, por isso não deu para conferir os valores.' })));
+
+    var bw = impBatchWarn(n['new']);
+    if (bw) body.append(h('div', { class: 'banner', text: bw }));
+
+    var saveBtn = h('button', { type: 'button', class: 'primary impsave' }), err = h('div', { class: 'err-inline', role: 'alert', text: imp.bad ? imp.msg : '' });
+    function sum() {
+      var ok = n['new'].filter(function (it) { return it.on && it.c; }), no = n['new'].filter(function (it) { return it.on && !it.c; }).length;
+      saveBtn.disabled = imp.busy || !ok.length;
+      saveBtn.textContent = imp.busy ? 'A guardar…' : ok.length ? 'Guardar ' + ok.length + (ok.length === 1 ? ' despesa · ' : ' despesas · ') + money(ok.reduce(function (a, it) { return a - it.r.v; }, 0)) : 'Nada para guardar';
+      left.textContent = no ? (no === 1 ? '1 despesa ainda sem categoria não é guardada.' : no + ' despesas ainda sem categoria não são guardadas.') : '';
+    }
+    var left = h('div', { class: 'hint', role: 'status' });
+
+    function row(it) {
+      var tick = h('input', { type: 'checkbox', checked: it.on, 'aria-label': 'Lançar ' + it.s }), name = h('input', { type: 'text', class: 'impn', maxLength: 200, 'aria-label': 'Descrição' });
+      name.value = it.s; name.addEventListener('input', function () { it.s = name.value; it.touched = true; });
+      var sel = h('select', { 'aria-label': 'Categoria de ' + it.s, class: it.c ? '' : 'todo' });
+      function group(lbl, list) { var g = h('optgroup', { label: lbl }); list.forEach(function (c) { g.append(h('option', { value: c, text: c })); }); sel.append(g); }
+      sel.append(h('option', { value: '', text: 'Escolhe a categoria…' }));
+      if (imp.acct === 'me' && personalOn()) { group('Pessoal', conf.pcats); group('Da casa (pagaste do teu bolso)', conf.cats); } else conf.cats.forEach(function (c) { sel.append(h('option', { value: c, text: c })); });
+      sel.value = it.c || '';
+      var TAG = { sure: '', maybe: 'parecida com outra: confirma', type: 'sugestão: confirma', '': '' };
+      var tag = h('span', { class: 'imptag', text: it.c ? TAG[it.level] : '' });
+      sel.addEventListener('change', function () {
+        it.c = sel.value; it.level = 'sure'; it.touched = true;
+        var k = 0;   // a mesma loja, no mesmo extrato, fica logo igual
+        if (it.c) n['new'].forEach(function (o) { if (o !== it && !o.touched && o.key === it.key && o.c !== it.c) { o.c = it.c; o.level = 'sure'; k++; } });
+        if (k) { toast('Também pus em ' + k + (k === 1 ? ' despesa igual' : ' despesas iguais')); drawImport(); return; }
+        sel.className = it.c ? '' : 'todo'; tag.textContent = ''; sum();
+      });
+      tick.addEventListener('change', function () { it.on = tick.checked; el.classList.toggle('off', !it.on); sum(); });
+      var el = h('div', { class: 'improw' + (it.on ? '' : ' off') },
+        h('label', { class: 'impc' }, tick), h('div', { class: 'impm' },
+          h('div', { class: 'impt' }, name, h('b', { class: it.r.v > 0 ? 'neg' : '', text: money(-it.r.v) })),
+          h('div', { class: 'xs', text: fmtDate(it.r.d) + ' · ' + Extrato.label(it.r.t) }), sel, tag));
+      return el;
+    }
+    function list(title, sub, items) {
+      if (!items.length) return;
+      var c = h('div', { class: 'card' }, cardHead(title + ' · ' + items.length, sub));
+      items.forEach(function (it) { c.append(row(it)); });
+      body.append(c);
+    }
+    function aside(title, items, line, act) {
+      if (!items.length) return;
+      var d = h('details', null, h('summary', { text: title + ' · ' + items.length }));
+      items.forEach(function (it) {
+        d.append(h('div', { class: 'xrow', style: 'cursor:default' }, h('span', { class: 'xl' }, h('span', { class: 'xt', text: Extrato.label(it.r.t) }), h('span', { class: 'xs', text: fmtDate(it.r.d) + ' · ' + line(it) }),
+          h('button', { type: 'button', class: 'link', text: act, onclick: function () { it.kind = 'new'; it.on = true; it.touched = true; drawImport(); } })), h('span', { class: 'xv' + (it.r.v > 0 ? ' neg' : ''), text: money(it.r.v) })));
+      });
+      body.append(h('div', { class: 'card' }, d));
+    }
+    var pend = n['new'].filter(function (it) { return !it.c || it.level === 'maybe' || it.level === 'type'; }), known = n['new'].filter(function (it) { return pend.indexOf(it) < 0; });
+    pend.sort(function (a, b) { return (a.c ? 1 : 0) - (b.c ? 1 : 0); });
+    list('Para confirmares', 'O que escolheres aqui fica aprendido para os próximos meses.', pend);
+    list('Reconhecidas', 'Iguais a despesas que já lançaram antes.', known);
+    if (!n['new'].length) body.append(h('div', { class: 'card empty', text: imp.bad ? 'A ligação falhou a meio, mas confirmei na folha: já está tudo guardado.' : 'Não há despesas novas neste extrato.' }));
+    aside('Já lançadas', n.dup, function (it) { return 'igual a «' + it.dup.e.s + '» de ' + fmtDate(it.dup.e.d); }, 'Lançar na mesma');
+    aside('Ficam de fora', n.skip, function (it) { return it.why; }, 'Afinal é para lançar');
+    if (n['new'].length) body.append(h('div', { class: 'impfoot' }, err, left, saveBtn));
+    sum();
+    saveBtn.addEventListener('click', function () { impSave(n['new']); });
+  }
+
+  /** Se os gastos pessoais desse mês já foram lançados por totais («Roupa · novembro»), avisa para não contar duas vezes. */
+  function impBatchWarn(items) {
+    var me = impOwner(); if (!me) return '';
+    var ms = {}, hit = {};
+    items.forEach(function (it) { ms[it.r.d.slice(0, 7)] = 1; });
+    st.pexp.forEach(function (e) { if (ms[e.d.slice(0, 7)] && same(e.p, me) && e.s === e.c + ' · ' + MONTHS[+e.d.slice(5, 7) - 1]) hit[e.s] = money(e.v); });
+    var k = Object.keys(hit);
+    return k.length ? 'Já escreveste totais deste mês à mão (' + k.map(function (x) { return x + ': ' + hit[x]; }).join('; ') + '). Se guardares também as linhas do extrato, contam duas vezes: apaga esses totais ou tira aqui as linhas.' : '';
+  }
+
+  function impSave(items) {
+    if (imp.busy) return;
+    var me = imp, todo = items.filter(function (it) { return it.on && it.c; }), done = 0, total = 0, ign = lsGet(IGNKEY) || {};
+    if (navigator.onLine === false) { toast('Para guardar o extrato é preciso internet.', { err: true }); return; }
+    items.forEach(function (it) { if (!it.on) ign[it.key] = 1; else if (it.c) delete ign[it.key]; });
+    lsSet(IGNKEY, ign);
+    imp.busy = true; imp.bad = false; busy = true; drawImport();
+    function end(e) {
+      busy = false; if (imp !== me) return;
+      imp.busy = false; imp.bad = !!e; imp.msg = e ? errMsg(e) + (done ? ' Já ficaram guardadas ' + done + '.' : '') : '';
+      if (!e) { closeSheet(); toast('Guardado ✓  ' + done + (done === 1 ? ' despesa · ' : ' despesas · ') + money(total)); return; }
+      drawImport();
+    }
+    function next() {
+      var part = todo.slice(0, 40);
+      if (!part.length) return end();
+      ownUntil = Date.now() + 20000;
+      return api('addExpenses', [part.map(impPayload), true]).then(function (r) {
+        part.forEach(function (it) { it.sent = true; total -= it.r.v; }); done += part.length; todo = todo.slice(40);
+        me.items = me.items.filter(function (it) { return !it.sent; });
+        applyData(r.data);
+        return next();
+      }, function (e) {
+        if (e && e.code === 'AUTH') { busy = false; closeAllSheets(); showSetup('O código de acesso já não é válido. Pede um link novo.'); return; }
+        if (!(e && e.net)) return end(e);
+        // a rede caiu: o pedido pode ter chegado. Vai ver o que lá está e tira daqui o que já foi guardado.
+        return api('getAll').then(function (d) {
+          applyData(d);
+          var dup = Extrato.match(me.items.map(function (it) { return it.r; }), st.all, { payer: me.acct === 'me' ? myName() : '' });
+          me.items.forEach(function (it, i) { if (it.kind === 'new' && dup[i] && dup[i].again) { it.kind = 'dup'; it.dup = dup[i]; it.on = false; } });
+          end(new Error('A ligação falhou a meio. Confirmei o que já lá estava: podes carregar outra vez.'));
+        }, function () { me.stale = true; end(new Error('Sem ligação. Volta a escolher o ficheiro quando houver internet: a app não repete o que já tiver entrado.')); me.res = null; me.items = []; drawImport(); });
       });
     }
-    scanLoad = Promise.all([js('ocr.js'), js('fatura.js')]).then(function () {}, function (e) { scanLoad = null; throw e; });
-    return scanLoad;
+    next();
   }
 
   /** Formulário de despesa, usado para adicionar e para editar. Com gastos pessoais ligados, tem o modo Casa / Pessoal. */
@@ -587,9 +841,11 @@
     if (o.scan && !ez && scanSupported()) {
       scanIn = h('input', { type: 'file', accept: 'image/*', hidden: true, 'aria-label': 'Foto do talão' });
       var ic = h('span'); ic.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h3l2-2h6l2 2h3v11H4z"/><circle cx="12" cy="13.5" r="3.5"/></svg>';
-      scanBtn = h('button', { type: 'button', class: 'ghost block scanbtn' }, ic, 'Ler talão (tirar foto)');
+      scanBtn = h('button', { type: 'button', class: 'ghost block scanbtn' }, ic, 'Ler talão');
       scanBox = h('div', { class: 'scanbox', role: 'status', hidden: true });
-      scanWrap = h('div', null, scanBtn, scanIn, scanBox);
+      var vb = voiceBox(function (r, said) { return applyVoice(r, said); });
+      scanBtn.className = 'ghost scanbtn';
+      scanWrap = h('div', null, h('div', { class: 'quick' }, vb.btn, scanBtn), vb.box, scanIn, scanBox);
       scanBtn.addEventListener('click', function () {
         cameraShot().then(function (r) {
           if (r === 'gallery') scanIn.click();
@@ -720,6 +976,27 @@
         .catch(function (e) { setScan((e && e.message) || 'Não consegui ler o talão.', 'err'); })
         .then(function () { scanBtn.disabled = false; scanIn.value = ''; });
     }
+    /* Voz: preenche o que percebeu; o que não foi dito fica como estava por omissão. */
+    function applyVoice(r) {
+      fill({});
+      if (r.value != null) value.value = numStr(r.value);
+      if (r.desc) desc.value = r.desc;
+      date.value = r.date;
+      if (mode) setMode(r.owner ? 'Pessoal' : 'Casa', true);
+      if (r.category && (isP() ? conf.pcats : conf.cats).indexOf(r.category) >= 0) { cat.value = r.category; syncChips(); }
+      if (isP()) {
+        payerP.set(r.owner);
+        var q = r.payer && !same(r.payer, conf.joint) ? r.payer : r.owner;
+        payerQ.set(q); qTouched = !same(q, r.owner); setPHint();
+      } else if (r.payer) { payer.set(r.payer); setHint(r.payer); }
+      if (simple && isP() && qTouched) more.open = true;
+      err.textContent = '';
+      var miss = [];
+      if (r.value == null) miss.push('o valor');
+      if (!r.desc) miss.push('a descrição');
+      if (!cat.value) miss.push('a categoria');
+      return miss;
+    }
     function applyScan(r, raw) {
       var got = [], miss = [];
       if (r.total != null) { value.value = numStr(r.total); got.push(money(r.total)); } else miss.push('o total');
@@ -814,15 +1091,17 @@
     renderRecent();
   }
 
-  /** Atalho para lançar os gastos pessoais do mês de uma vez (só com o servidor na versão 5). */
+  /** Fim do mês: escrever os gastos pessoais por categoria ou anexar o extrato do banco. */
   function renderBatchCard() {
     var c = $('#batchCard');
     if (!c) return;
     c.textContent = '';
-    c.hidden = !(personalOn() && st.loaded);
+    var pers = personalOn(), ext = !easy() && st.serverV >= 5;
+    c.hidden = !(st.loaded && (pers || ext));
     if (c.hidden) return;
-    c.append(cardHead('Gastos pessoais do mês', easy() ? '' : 'Fim do mês? Lança tudo de uma vez, só por categoria.'),
-      h('button', { type: 'button', class: 'ghost block', text: 'Lançar o mês de uma vez', onclick: function () { openBatch(); } }));
+    c.append(cardHead(ext ? 'Fechar o mês' : 'Gastos pessoais do mês', easy() ? '' : ext ? 'Anexa o extrato do banco ou escreve os totais à mão.' : 'Lança tudo de uma vez, só por categoria.'));
+    if (ext) c.append(h('button', { type: 'button', class: 'ghost block', text: 'Importar extrato do banco', onclick: function () { openImport(); } }));
+    if (pers) c.append(h('button', { type: 'button', class: 'ghost block', text: ext ? 'Escrever gastos pessoais por categoria' : 'Lançar o mês de uma vez', onclick: function () { openBatch(); } }));
   }
 
   function renderRecent() {
@@ -2430,6 +2709,17 @@
     if (cached && cached.cfg && cached.exp) applyData(cached, true); // abre já com os últimos números
     else renderAll();
     refresh().then(function () { qFlush(); });
+    // Extrato partilhado a partir da app do banco: o service worker deixou-o guardado; lê-se e apaga-se logo.
+    if (/[?&]extrato=1/.test(location.search) && window.caches) {
+      history.replaceState(null, '', location.pathname);
+      caches.open('despesas-partilha').then(function (c) {
+        return c.match('partilhado').then(function (r) { return r ? r.blob().then(function (b) { return new File([b], decodeURIComponent(r.headers.get('x-nome') || 'extrato')); }) : null; });
+      }).then(function (f) {
+        caches.delete('despesas-partilha');
+        if (!f) return;
+        (function wait(n) { if (st.loaded) { if (st.serverV >= 5) openImport(f); } else if (n) setTimeout(function () { wait(n - 1); }, 300); })(60);
+      }).catch(function () {});
+    }
   } else {
     showSetup('');
   }
