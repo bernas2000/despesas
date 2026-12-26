@@ -19,6 +19,8 @@
     { id: 'orange', n: 'Laranja', l: '#b45309', d: '#f2a65a' }
   ];
 
+  var SERVER = '';    // endereço do servidor para quem entra com palavra-passe; vazio = a app pergunta-o (ou vem no link de entrada)
+  var SRVKEY = 'despesas.srv.v1';      // último endereço usado neste telemóvel (não é o código)
   var CFG = null;     // ligação: { u: endereço do servidor, t: código }
   var conf = null;    // configuração da folha (categorias, pessoas, quotas…)
   var bud = {};       // orçamento e poupança (folha «Orçamento»)
@@ -347,32 +349,111 @@
     conf = null; bud = {}; st.loaded = false; st.all = []; st.exp = []; st.pexp = []; st.tr = [];
     $('#app').hidden = true; $('#nav').hidden = true; $('#setup').hidden = false;
     document.body.classList.add('setup-mode');
+    var known = SERVER || lsGet(SRVKEY) || '';
+    $('#sUrl').value = known; $('#sUrlBox').hidden = !!known;
+    $('#sPass').value = ''; $('#sTok').value = '';
     $('#sErr').textContent = msg || '';
   }
   function showApp() {
     $('#setup').hidden = true; $('#app').hidden = false; $('#nav').hidden = false;
     document.body.classList.remove('setup-mode');
   }
+  var byCode = false;
+  function setupMode(code) {
+    byCode = code;
+    $('#sLogin').hidden = code; $('#sCode').hidden = !code;
+    $('#sTitle').textContent = code ? 'Ligar com o código de acesso' : 'Entrar'; $('#sBtn').textContent = code ? 'Ligar' : 'Entrar';
+    $('#sSwap').textContent = code ? 'Entrar com nome e palavra-passe' : 'Ainda não tenho palavra-passe: usar o código de acesso';
+    if (code) $('#sUrlBox').hidden = !!SERVER; else $('#sUrlBox').hidden = !!$('#sUrl').value;
+    $('#sErr').textContent = '';
+  }
+  $('#sSwap').addEventListener('click', function () { setupMode(!byCode); });
+
+  /** A palavra-passe não sai do telemóvel: vai para o servidor uma chave derivada dela (PBKDF2). */
+  function passKey(who, pass) {
+    var enc = new TextEncoder(), hex = function (b) { return Array.prototype.map.call(new Uint8Array(b), function (x) { return ('0' + x.toString(16)).slice(-2); }).join(''); };
+    return crypto.subtle.importKey('raw', enc.encode(pass.normalize('NFC')), 'PBKDF2', false, ['deriveBits']).then(function (k) {
+      return crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: enc.encode('despesas-da-casa|' + who), iterations: 310000 }, k, 256);
+    }).then(hex);
+  }
+  function foldName(t) { return String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toLowerCase(); }
+  function devName() {
+    var m = /\(([^)]*)\)/.exec(navigator.userAgent) || ['', ''], a = /Android [\d.]+; ([^;)]+)/.exec(m[1]);
+    return a && a[1].length > 1 ? a[1] : /Android/.test(m[1]) ? 'Android' : /iPhone|iPad/.test(m[1]) ? 'iPhone ou iPad' : /Windows/.test(m[1]) ? 'Windows' : /Mac/.test(m[1]) ? 'Mac' : 'Outro';
+  }
 
   $('#sf').addEventListener('submit', function (ev) {
     ev.preventDefault();
-    var u = $('#sUrl').value.trim(), t = $('#sTok').value.trim();
-    if (!URL_OK.test(u)) { $('#sErr').textContent = 'O endereço tem de começar por https://script.google.com/macros/s/ e acabar em /exec.'; return; }
-    if (!t) { $('#sErr').textContent = 'Cola o código de acesso.'; return; }
-    var btn = $('#sBtn'); btn.disabled = true; btn.textContent = 'A ligar…';
+    var u = $('#sUrl').value.trim(), t = $('#sTok').value.trim(), name = $('#sName').value.trim(), pass = $('#sPass').value, btn = $('#sBtn');
+    var err = function (m) { $('#sErr').textContent = m; };
+    if (!URL_OK.test(u)) { $('#sUrlBox').hidden = false; err('O endereço tem de começar por https://script.google.com/macros/s/ e acabar em /exec.'); return; }
+    if (byCode && !t) { err('Cola o código de acesso.'); return; }
+    if (!byCode && (!name || !pass)) { err('Escreve o teu nome e a palavra-passe.'); return; }
+    err(''); btn.disabled = true; btn.textContent = byCode ? 'A ligar…' : 'A entrar…';
+    function reset() { btn.disabled = false; btn.textContent = byCode ? 'Ligar' : 'Entrar'; }
     CFG = { u: u, t: t };
-    api('getAll').then(function (d) {
-      lsSet(STORE, CFG); btn.disabled = false; btn.textContent = 'Ligar';
-      showApp(); applyData(d); showTab('add');
+    var step = byCode ? Promise.resolve() : passKey(foldName(name), pass).then(function (k) { return api('login', [{ name: name, key: k, dev: devName() }]); }).then(function (r) {
+      CFG = { u: u, t: r.t }; ui.me = r.who; lsSet(UIKEY, ui);
+    });
+    step.then(function () { return api('getAll'); }).then(function (d) {
+      lsSet(STORE, CFG); lsSet(SRVKEY, u); reset(); $('#sPass').value = '';
+      showApp(); addSig = ''; applyData(d); showTab('add'); pushResync();
     }, function (e) {
-      if (e && /desconhecido/i.test(e.message || '')) {
-        lsSet(STORE, CFG); btn.disabled = false; btn.textContent = 'Ligar'; showApp(); legacyInit().then(function () { showTab('add'); });
+      if (byCode && e && /desconhecido/i.test(e.message || '')) {
+        lsSet(STORE, CFG); reset(); showApp(); legacyInit().then(function () { showTab('add'); });
         return;
       }
-      btn.disabled = false; btn.textContent = 'Ligar'; CFG = null;
-      $('#sErr').textContent = e && e.code === 'AUTH' ? 'Código de acesso inválido.' : errMsg(e);
+      reset(); CFG = null;
+      if (e && e.net) $('#sUrlBox').hidden = !!SERVER;
+      err(e && e.code === 'AUTH' ? (byCode ? 'Código de acesso inválido.' : 'O servidor ainda não tem o login (falta a versão 8). Usa o código de acesso.') : errMsg(e));
     });
   });
+
+  /** Definições: criar/mudar a palavra-passe, link de entrada (sem código) e telemóveis que entraram com ela. */
+  function loginCard() {
+    var card = h('div', { class: 'card stack' }, cardHead('Entrar com palavra-passe', 'Para abrir a app noutro telemóvel ou computador'));
+    if (st.serverV < 8) { card.append(h('div', { class: 'muted', text: 'Precisa do código da folha na versão 8.' })); return card; }
+    var info = h('div', { class: 'hint', role: 'status', text: 'A ver…' }), list = h('div'), err = h('div', { class: 'err-inline', role: 'alert' });
+    var who = segCtl('lg', [conf.p1, conf.p2], myName(), function () { draw(); });
+    var user = h('input', { type: 'text', autocomplete: 'username', hidden: true, 'aria-hidden': 'true', tabIndex: -1 });
+    var p1 = h('input', { type: 'password', autocomplete: 'new-password', maxLength: 100, 'aria-label': 'Palavra-passe nova', placeholder: 'Palavra-passe nova (8 ou mais letras)' });
+    var p2 = h('input', { type: 'password', autocomplete: 'new-password', maxLength: 100, 'aria-label': 'Repete a palavra-passe', placeholder: 'Repete a palavra-passe' });
+    var save = h('button', { type: 'submit', class: 'ghost block', text: 'Guardar palavra-passe' }), cur = null;
+    function w() { return same(who.get(), conf.p2) ? 'p2' : 'p1'; }
+    function draw(d) {
+      cur = d || cur; user.value = who.get();
+      if (!cur) return;
+      info.textContent = cur[w()] ? who.get() + ' já tem palavra-passe. Podes mudá-la aqui.' : who.get() + ' ainda não tem palavra-passe.';
+      list.textContent = '';
+      if (cur.sessions.length) list.append(h('div', { class: 'lbl', text: 'Quem entrou com palavra-passe' }));
+      cur.sessions.forEach(function (x) {
+        var dt = new Date(x.at);
+        list.append(h('div', { class: 'xrow', style: 'cursor:default;align-items:center' }, h('span', { class: 'xl' }, h('span', { class: 'xt', text: (x.who === 'p2' ? conf.p2 : conf.p1) + ' · ' + (x.dev || 'telemóvel') }), h('span', { class: 'xs', text: 'desde ' + fmtDate(dt.getFullYear() + '-' + p2n(dt.getMonth() + 1) + '-' + p2n(dt.getDate())) })),
+          confirmBtn('Desligar', 'Confirmar', function () { call('dropSession', [x.id], function (r) { draw(r); toast('Desligado ✓'); }); }, 'ghost sm danger')));
+      });
+    }
+    function p2n(n) { return ('0' + n).slice(-2); }
+    var form = h('form', { novalidate: true, class: 'stack' }, user, p1, p2, err, save);
+    form.addEventListener('submit', function (ev) {
+      ev.preventDefault();
+      if (p1.value.length < 8) { err.textContent = 'Usa pelo menos 8 letras ou algarismos.'; return; }
+      if (p1.value !== p2.value) { err.textContent = 'As duas não são iguais.'; return; }
+      err.textContent = ''; save.disabled = true; save.textContent = 'A guardar…';
+      var end = function () { save.disabled = false; save.textContent = 'Guardar palavra-passe'; };
+      passKey(foldName(who.get()), p1.value).then(function (k) {
+        call('setPassword', [w(), k], function (r) { end(); p1.value = p2.value = ''; draw(r); toast('Palavra-passe guardada ✓'); }, function (e) { end(); err.textContent = errMsg(e); });
+      }, function (e) { end(); err.textContent = errMsg(e); });
+    });
+    card.append(h('div', null, h('div', { class: 'lbl', style: 'margin-top:0', text: 'Palavra-passe de' }), who.el), info, form, list);
+    if (!SERVER) card.append(
+      h('div', { class: 'hint', text: 'Para entrar noutro sítio, abre lá este link e escreve o nome e a palavra-passe. O link não leva o código de acesso.' }),
+      h('button', { type: 'button', class: 'ghost block', text: 'Partilhar link de entrada', onclick: function () {
+        var link = location.origin + location.pathname + '#u=' + encodeURIComponent(CFG.u);
+        if (navigator.share) navigator.share({ title: 'Despesas da casa', url: link }).catch(function () {}); else navigator.clipboard.writeText(link).then(function () { toast('Link copiado ✓'); }, function () { err.textContent = link; });
+      } }));
+    api('loginInfo').then(draw, function (e) { info.textContent = errMsg(e); });
+    return card;
+  }
 
   /* ====================== separadores ====================== */
 
@@ -791,7 +872,7 @@
       var part = todo.slice(0, 40);
       if (!part.length) return end();
       ownUntil = Date.now() + 20000;
-      return api('addExpenses', [part.map(impPayload), true]).then(function (r) {
+      return api('addExpenses', [part.map(impPayload), true, ui.me || '']).then(function (r) {
         part.forEach(function (it) { it.sent = true; total -= it.r.v; }); done += part.length; todo = todo.slice(40);
         me.items = me.items.filter(function (it) { return !it.sent; });
         applyData(r.data);
@@ -1747,6 +1828,9 @@
       h('div', { class: 'lbl', text: 'Compras pontuais (não contam para o orçamento mensal)' }), chips,
       h('div', { class: 'hint', text: 'Ex.: mobília e eletrodomésticos. Servem para ver só o gasto do dia a dia contra o orçamento.' }));
 
+    if (st.serverV >= 8) card.append(h('div', { class: 'lbl', text: 'Avisar quando o saldo estimado baixar de' }), h('div', { class: 'pair' }, fld('minBal', 'Saldo mínimo', '0'), h('div')),
+      h('div', { class: 'hint', text: 'Os dois recebem uma notificação, uma vez, quando a conta conjunta ficar abaixo deste valor. Em branco, avisa só quando ficar sem dinheiro. Precisa do saldo preenchido em cima.' }));
+
     /* categorias de gastos pessoais */
     var pc = null;
     if (st.serverV >= 5 && conf.pcats) {
@@ -1794,7 +1878,8 @@
     save.addEventListener('click', function () {
       if (busy) return;
       var out = {}, bad = '';
-      [['in1', conf.p1 + ' (entrada)'], ['in2', conf.p2 + ' (entrada)'], ['bal', 'saldo'], ['inDay', 'dia da entrada']].forEach(function (f) {
+      [['in1', conf.p1 + ' (entrada)'], ['in2', conf.p2 + ' (entrada)'], ['bal', 'saldo'], ['inDay', 'dia da entrada'], ['minBal', 'saldo mínimo']].forEach(function (f) {
+        if (!inputs[f[0]]) return;
         var t = inputs[f[0]].value.trim();
         if (!t) { out[f[0]] = null; return; }
         var n = parseNum(t);
@@ -2544,6 +2629,7 @@
       shareErr,
       h('button', { type: 'button', class: 'ghost block', text: 'Atualizar dados agora', onclick: function () { refresh(true); } }));
     if (!easy()) root.append(shareCard);
+    if (!easy() && conf && st.loaded) root.append(loginCard());
 
     var MODES = { easy: 'Fácil', lite: 'Simples', pro: 'Completo' };
     var curMode = easy() ? 'easy' : lite() ? 'lite' : 'pro';
@@ -2695,6 +2781,7 @@
   var hash = location.hash.replace(/^#/, '');
   if (hash) {
     var p = new URLSearchParams(hash), lu = p.get('u'), lt = p.get('t');
+    if (lu && !lt && URL_OK.test(lu)) { history.replaceState(null, '', location.pathname + location.search); lsSet(SRVKEY, lu); }   // link de entrada: só o endereço
     if (lu && lt) {
       history.replaceState(null, '', location.pathname + location.search);
       if (URL_OK.test(lu)) { lsSet(STORE, { u: lu, t: lt }); lsDel(CACHE); }
@@ -2703,7 +2790,7 @@
 
   var saved = lsGet(STORE);
   if (saved && saved.u && saved.t && URL_OK.test(saved.u)) {
-    CFG = saved;
+    CFG = saved; lsSet(SRVKEY, saved.u);
     showApp();
     var cached = lsGet(CACHE);
     if (cached && cached.cfg && cached.exp) applyData(cached, true); // abre já com os últimos números

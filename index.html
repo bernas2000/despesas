@@ -21,14 +21,25 @@
   <section id="setup" hidden>
     <header class="top"><h1>Despesas da casa</h1></header>
     <form id="sf" class="card" novalidate>
-      <p style="margin-top:0"><strong>Ligar este telemóvel</strong></p>
-      <p class="muted">Cola aqui o endereço do servidor e o código de acesso. Só é preciso fazer isto uma vez. Se recebeste um link de acesso, basta abri-lo e isto é preenchido sozinho.</p>
-      <label class="lbl" for="sUrl">Endereço do servidor</label>
-      <input id="sUrl" type="url" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://script.google.com/macros/s/…/exec">
-      <label class="lbl" for="sTok">Código de acesso</label>
-      <input id="sTok" type="password" autocomplete="off" autocapitalize="off" spellcheck="false">
+      <p style="margin-top:0"><strong id="sTitle">Entrar</strong></p>
+      <div id="sUrlBox">
+        <label class="lbl" for="sUrl">Endereço do servidor</label>
+        <input id="sUrl" type="url" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://script.google.com/macros/s/…/exec">
+      </div>
+      <div id="sLogin">
+        <label class="lbl" for="sName">O teu nome</label>
+        <input id="sName" type="text" autocomplete="username" autocapitalize="words" spellcheck="false">
+        <label class="lbl" for="sPass">Palavra-passe</label>
+        <input id="sPass" type="password" autocomplete="current-password">
+      </div>
+      <div id="sCode" hidden>
+        <label class="lbl" for="sTok">Código de acesso</label>
+        <input id="sTok" type="password" autocomplete="off" autocapitalize="off" spellcheck="false">
+      </div>
       <div class="err-inline" id="sErr" role="alert"></div>
-      <button class="primary" id="sBtn" type="submit">Ligar</button>
+      <button class="primary" id="sBtn" type="submit">Entrar</button>
+      <button class="link" id="sSwap" type="button">Ainda não tenho palavra-passe: usar o código de acesso</button>
+      <p class="hint">A palavra-passe cria-se num telemóvel já ligado, em Definições. Se te enviaram um link de acesso, basta abri-lo.</p>
     </form>
   </section>
 

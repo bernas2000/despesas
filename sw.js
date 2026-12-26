@@ -2,7 +2,7 @@
 // Vai sempre à rede primeiro (com revalidação), por isso uma atualização no GitHub chega
 // aos telemóveis na abertura seguinte, sem ninguém mexer nada.
 // Os dados vêm do servidor; sem rede, as despesas novas ficam guardadas no telemóvel (fila) e sobem sozinhas.
-const CACHE = 'despesas-v23';
+const CACHE = 'despesas-v24';
 const OCR_CACHE = 'despesas-ocr-v1';   // modelos do leitor de talões (~24 MB): só se descarregam uma vez, não mudam a cada versão
 const ASSETS = ['./', './index.html', './app.css', './calc.js', './app.js', './ocr.js', './fatura.js', './extrato.js', './voz.js', './manifest.webmanifest', './icon-192.png', './icon-512.png', './badge-96.png'];
 
@@ -77,7 +77,7 @@ async function onPush() {
   wins.forEach(w => w.postMessage({ type: 'push' }));            // se a app está aberta, atualiza-se e toca o som dela
   if (!items.length) items = [{ text: 'Abre a app para ver.' }];
   const many = items.length > 1;
-  await self.registration.showNotification(many ? items.length + ' despesas novas' : (items[0].test ? 'Avisos ligados' : 'Despesa nova'), {
+  await self.registration.showNotification(many ? items.length + ' despesas novas' : (items[0].test ? 'Avisos ligados' : items[0].title || 'Despesa nova'), {
     body: many ? items.map(i => i.text).join('\n') : items[0].text,
     icon: 'icon-192.png', badge: 'badge-96.png', tag: 'despesa-nova', renotify: true, vibrate: [120, 70, 120],
     data: { url: self.registration.scope }
