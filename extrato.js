@@ -5,7 +5,7 @@
  *                                   rows: [{ d, l, t, v, b }]  d = data da compra, l = data do lançamento, t = texto, v = valor com sinal, b = saldo
  *   Extrato.history(exp)          → memória a partir das despesas já lançadas
  *   Extrato.predict(text, mem, o) → { c, s, x, h, own, level: 'sure' | 'maybe' | 'type' | '' }
- *   Extrato.match(rows, exp, o)   → para cada linha, a despesa já lançada que lhe corresponde (ou null)
+ *   Extrato.reconcile(rows, exp, o) → o que já está lançado, o que pode estar, e o que está na app e não no banco
  */
 (function (root) {
   'use strict';
@@ -280,9 +280,9 @@
     function open(name) { cur = { name: name, rows: [], opening: null, closing: null, per: per, done: false }; secs.push(cur); last = null; }
     lines.forEach(function (l) {
       l.s = l.s.replace(/#[SE]#/g, '   '); var s = l.s, up = plain(s).toUpperCase().replace(/_/g, ' ').replace(/\s+/g, ' ').trim(), m;
-      if (/ACTVPTPL|ACTIVOBANK/.test(up)) bank = bank || 'ActivoBank';
+      if (!bank) bank = /ACTVPTPL|ACTIVOBANK/.test(up) ? 'ActivoBank' : /CGDIPTPL|CAIXADIRECTA|CAIXA GERAL DE DEP/.test(up) ? 'Caixa Geral de Depósitos' : /TOTAPTPL|BANCO SANTANDER|SANTANDER TOTTA/.test(up) ? 'Santander' : '';
       if ((m = /^(.+?) ?\|? ?N\.? ?[ºO]? ?(\d[\d ]{5,}\d) ?\|? ?MOEDA/.exec(up)) && !/EXTRATO/.test(m[1])) { per = null; open(m[1].trim() + ' ···' + m[2].replace(/\s/g, '').slice(-4)); return; }
-      if ((m = /(?:EXTRATO|PERIODO|MOVIMENTOS) (?:DE )?(\d{2,4}[\/.-]\d{2}[\/.-]\d{2,4}) (?:A|ATE) (\d{2,4}[\/.-]\d{2}[\/.-]\d{2,4})/.exec(up))) {
+      if ((m = /(?:EXTRATO|PERIODO|MOVIMENTOS|INTERVALO)(?: DE FECHAS)? ?:? ?(?:DE )?(\d{2,4}[\/.-]\d{2}[\/.-]\d{2,4}) (?:A|ATE) (\d{2,4}[\/.-]\d{2}[\/.-]\d{2,4})/.exec(up))) {
         per = [date(m[1]), date(m[2])]; if (cur) cur.per = per; return;
       }
       if (/DEBITO/.test(up) && /CREDITO/.test(up) && !/\d,\d\d|\d\.\d\d/.test(up)) {
@@ -291,8 +291,8 @@
       }
       if (cur && cur.done) return;
       var a = amounts(l), txt = a.rest.replace(/\s+/g, ' ').trim(), ut = plain(txt).toUpperCase();
-      if (/^SALDO (INICIAL|ANTERIOR)/.test(ut) && a.list.length) { if (!cur) open(''); if (cur.opening === null) cur.opening = a.list[a.list.length - 1].v; last = null; return; }
-      if (/^SALDO (FINAL|ACTUAL|ATUAL|CONTABILISTICO)/.test(ut) && a.list.length && cur) { cur.closing = a.list[a.list.length - 1].v; cur.done = true; last = null; return; }
+      if (/^SALDO (CONTABILISTICO )?(INICIAL|ANTERIOR)/.test(ut) && a.list.length) { if (!cur) open(''); if (cur.opening === null) cur.opening = a.list[a.list.length - 1].v; last = null; return; }
+      if (/^SALDO (CONTABILISTICO )?(FINAL|ACTUAL|ATUAL)/.test(ut) && a.list.length) { if (!cur) open(''); if (cur.closing === null) cur.closing = a.list[a.list.length - 1].v; cur.done = cur.rows.length > 0; last = null; return; }
       if (/^(A TRANSPORTAR|TRANSPORTE|SALDO |TOTA(L|IS))/.test(ut)) { last = null; return; }
       m = ROWD.exec(a.rest);
       if (m && a.list.length) {
@@ -301,11 +301,11 @@
         if (!cur) open('');
         var one = a.list[a.list.length - (a.list.length > 1 ? 2 : 1)], v = one.v;
         if (v > 0 && cols && cols.db !== null && cols.cr !== null && Math.abs(one.x - cols.db) < Math.abs(one.x - cols.cr)) v = -v;
-        last = { raw: [m[1], m[2]], t: t, v: v, b: a.list.length > 1 ? a.list[a.list.length - 1].v : null, y: l.y, page: l.page };
+        last = { raw: [m[1], m[2]], t: t, v: v, b: a.list.length > 1 ? a.list[a.list.length - 1].v : null, y: l.y, page: l.page, x: l.xs[m[0].length] };
         if (v) cur.rows.push(last);
         return;
       }
-      if (last && !a.list.length && l.page === last.page && last.y - l.y < 16 && txt) { last.t += ' ' + txt; last.y = l.y; return; }
+      if (last && !a.list.length && l.page === last.page && last.y - l.y < 16 && txt && txt.length <= 70 && l.xs[l.s.search(/\S/)] >= last.x - 10) { last.t += ' ' + txt; last.y = l.y; return; }
       last = null;
     });
     secs = secs.filter(function (s) { return s.rows.length; });
@@ -393,7 +393,7 @@
     var spread = mem.heads[w] ? Object.keys(mem.heads[w]).length : 0;
     return (i === 0 ? 2.2 : 1) * (w.length < 3 ? 0.5 : 1) / (1 + Math.max(0, spread - 1) * 0.6);
   }
-  function near(a, b) { return a === b || (a.length >= 5 && b.length >= 5 && (a.indexOf(b) === 0 || b.indexOf(a) === 0)); }   // o banco corta palavras («CONTINENT»)
+  function near(a, b) { return a === b || a + 'S' === b || b + 'S' === a || (a.length >= 5 && b.length >= 5 && (a.indexOf(b) === 0 || b.indexOf(a) === 0)); }   // o banco corta palavras («CONTINENT»)
   function similar(a, b, mem) {
     var wa = 0, wb = 0, sa = 0, sb = 0;
     a.forEach(function (x, i) { var k = weight(x, i, mem); wa += k; if (b.some(function (y) { return near(x, y); })) sa += k; });
@@ -470,28 +470,83 @@
     return '';
   }
 
-  /** Liga cada movimento à despesa que já está lançada. o = { payer: '' (conta conjunta) ou o nome de quem tem a conta } */
-  function match(rows, exp, o) {
-    var used = {}, out = rows.map(function () { return null; }), pairs = [], none = { heads: {} };
-    var by = {}; exp.forEach(function (e, k) { var c = cents(e.v); (by[c] = by[c] || []).push(k); });
+  /**
+   * Compara o extrato com o que já está na app, nos dois sentidos.
+   * o = { payer: '' (conta conjunta) ou o nome do dono, joint: nome da conta conjunta, cat: função(i) → categoria prevista }
+   * → { rows: [{ st: 'same' | 'maybe' | '', es: [despesas], why: [razões], again }], left: [{ e, twin }] }
+   *   same  = é a mesma, sem dúvida razoável;  maybe = pode ser a mesma: decide a pessoa;  left = está na app e não no extrato.
+   * Regra: na dúvida é sempre «maybe», nunca «nova».
+   */
+  function reconcile(rows, exp, o) {
+    var none = { heads: {} }, used = {}, pairs = [], fold = function (x) { return plain(x).trim().toLowerCase(); };
+    var out = rows.map(function () { return { st: '', es: [], why: [], again: false }; });
+    var P = exp.map(function (e) { var p = fold(e.p); return p && p !== fold(o.joint) ? p : ''; }), own = fold(o.payer);
+    var W = exp.map(function (e) { return words(e.s); }), B = exp.map(noteOf);
+    var L = rows.map(function (r) { return label(r.t); }), RW = rows.map(function (r) { return words(r.t); });
+    function named(i, k) { var s = similar(RW[i], W[k], none); return s.a >= 0.5 || s.b >= 0.5; }
+
     rows.forEach(function (r, i) {
-      var lb = label(r.t), rw = words(r.t);
-      (by[-cents(r.v)] || []).forEach(function (k) {
-        var e = exp[k], b = noteOf(e), dd = days(r.d, e.d), samePay = String(e.p || '').toLowerCase() === String(o.payer || '').toLowerCase();
-        if (b) {   // veio de um extrato: o texto é o mesmo (o PDF e o Excel podem cortar o fim de maneira diferente)
-          var eq = b === lb, pre = eq || (Math.min(b.length, lb.length) >= 8 && (b.indexOf(lb) === 0 || lb.indexOf(b) === 0));
-          if (samePay && pre && Math.abs(dd) <= 3) pairs.push([i, k, (dd ? 5 : -10) + (eq ? 0 : 1), true]);
-          return;
+      var val = -cents(r.v), late = Math.max(2, days(r.d, r.l) + 1);
+      exp.forEach(function (e, k) {
+        var dd = days(r.d, e.d), ad = Math.abs(dd);
+        if (ad > 14) return;
+        var dv = Math.abs(cents(e.v) - val), pay = P[k] === own, why = [], b = B[k];
+        var eq = b && (b === L[i] || (Math.min(b.length, L[i].length) >= 8 && (b.indexOf(L[i]) === 0 || L[i].indexOf(b) === 0)));
+        var name = !!eq || named(i, k), kind = !name && o.cat && o.cat(i) && o.cat(i) === e.c;
+        if (dv) {   // valor diferente: só se for claramente a mesma loja
+          var close = dv <= Math.max(100, Math.abs(val) * 0.03);
+          if ((cents(e.v) > 0) !== (val > 0)) return;
+          if (!(eq && ad <= 1) && !(name && close && ad <= 3 && !b)) return;
+          why.push('valor diferente');
         }
-        if (dd < -7 || dd > Math.max(2, days(r.d, r.l) + 1)) return;
-        var s = similar(rw, words(e.s), none), name = s.b >= 0.5 || s.a >= 0.5;
-        if (!samePay && !name) return;
-        pairs.push([i, k, Math.abs(dd) + (name ? 0 : 4) + (samePay ? 0 : 3), false]);
+        if (b && !eq && (ad > 1 || !name)) return;                    // veio de outro movimento do banco
+        if (b && eq && ad > 3) return;
+        if (!name && (ad > 7 || (!kind && ad > 4) || dd > late + 2)) return;
+        if (!pay) { if (!name && !(kind && ad <= 1)) return; why.push('na app está paga por outra conta'); }
+        if (!name && !kind) why.push('o nome não é parecido');
+        if (ad > 4) why.push(ad + ' dias de diferença');
+        pairs.push({ i: i, k: k, why: why, again: !!eq && !dv && pay, cost: (eq ? -20 : 0) + why.length * 30 + (dv ? 40 : 0) + ad * 2 + (name ? 0 : 5) + (b && eq && b !== L[i] ? 1 : 0) });
       });
     });
-    pairs.sort(function (a, b) { return a[2] - b[2]; }).forEach(function (p) { if (out[p[0]] || used[p[1]]) return; used[p[1]] = 1; out[p[0]] = { e: exp[p[1]], again: p[3] }; });
-    return out;
+    pairs.sort(function (a, b) { return a.cost - b.cost; }).forEach(function (p) {
+      var x = out[p.i]; if (x.st || used[p.k] || (p.why.length && o.skip && o.skip(p.i))) return;   // entradas e transferências só contam se for mesmo a mesma
+      used[p.k] = 1; x.st = p.why.length ? 'maybe' : 'same'; x.es = [exp[p.k]]; x.why = p.why; x.again = p.again;
+    });
+
+    // Uma compra no banco que na app foi partida em duas ou três (sofá + copos no mesmo talão)
+    rows.forEach(function (r, i) {
+      if (out[i].st || r.v > 0 || (o.skip && o.skip(i))) return;
+      var val = -cents(r.v), c = [];
+      exp.forEach(function (e, k) { if (!used[k] && !B[k] && P[k] === own && e.v > 0 && cents(e.v) < val && Math.abs(days(r.d, e.d)) <= 3) c.push(k); });
+      if (c.length < 2 || c.length > 40) return;
+      var hit = null, ok = function (ks) { return ks.reduce(function (a, k) { return a + cents(exp[k].v); }, 0) === val && ks.some(function (k) { return named(i, k); }); };
+      for (var a = 0; a < c.length && !hit; a++) for (var b = a + 1; b < c.length && !hit; b++) {
+        if (ok([c[a], c[b]])) hit = [c[a], c[b]];
+        for (var d = b + 1; d < c.length && !hit; d++) if (ok([c[a], c[b], c[d]])) hit = [c[a], c[b], c[d]];
+      }
+      if (hit) { hit.forEach(function (k) { used[k] = 1; }); out[i] = { st: 'maybe', es: hit.map(function (k) { return exp[k]; }), why: ['na app está dividida em ' + hit.length], again: false }; }
+    });
+
+    // O contrário: o que está na app, nesta conta e neste período, e o banco não tem
+    var left = [], from = '', to = '';
+    rows.forEach(function (r) { if (!from || r.l < from) from = r.l; if (r.l > to) to = r.l; });
+    exp.forEach(function (e, k) {
+      if (used[k] || e.d < from || e.d > to || !e.v) return;
+      var twin = null, best = 99, foreign = P[k] !== own;   // paga por outra conta: só interessa se for igual a uma que o banco tem
+      exp.forEach(function (x, q) {
+        if (q === k || cents(x.v) !== cents(e.v) || (foreign && !used[q])) return;
+        var ad = Math.abs(days(x.d, e.d)), s = similar(W[k], W[q], none), nm = s.a >= 0.5 || s.b >= 0.5;
+        if (ad > 4 || !(nm || (x.c === e.c && ad <= 1))) return;
+        var cost = ad + (nm ? 0 : 3) + (used[q] ? 0 : 2);
+        if (cost < best) { best = cost; twin = x; }
+      });
+      if (twin || !foreign) left.push({ e: e, twin: twin });
+    });
+    // duas iguais na app e nenhuma no banco: mostra-se o par uma só vez
+    var seen = [];
+    left = left.filter(function (x) { if (x.twin && seen.indexOf(x.twin) >= 0 && left.some(function (y) { return y.e === x.twin && y.twin === x.e; })) return false; seen.push(x.e); return true; });
+    return { rows: out, left: left };
   }
 
-  root.Extrato = { read: read, history: history, predict: predict, match: match, skip: skip, label: label, words: words, pretty: pretty, noteFor: function (t) { return NOTE + label(t); }, num: num, date: date };
+  root.Extrato = { read: read, history: history, predict: predict, reconcile: reconcile, noteOf: noteOf, skip: skip, label: label, words: words, pretty: pretty, noteFor: function (t) { return NOTE + label(t); }, num: num, date: date };
 })(window);

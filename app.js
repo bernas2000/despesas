@@ -281,7 +281,7 @@
   function call(fn, args, ok, fail) {
     ownUntil = Date.now() + 20000;   // o que este telemóvel grava não conta como «novo» para o aviso
     api(fn, args).then(ok, function (e) {
-      if (e && e.code === 'AUTH') { showSetup('O código de acesso já não é válido. Pede um link novo.'); return; }
+      if (e && e.code === 'AUTH') { showSetup('Este aparelho foi desligado. Entra outra vez com o teu nome e palavra-passe, ou pede um link novo.'); return; }
       (fail || handleErr)(e);
     });
   }
@@ -305,6 +305,7 @@
     st.tr = d.tr.slice();
     st.loaded = true; st.legacy = false; st.serverV = d.v || 3; st.loadErr = '';
     if (!fromCache) { st.fetchedAt = Date.now(); lsSet(CACHE, d); if (!pushChecked) { pushChecked = true; pushSync(); } }
+    if (!fromCache) deviceSync();
     hideBanner();
     fillDatalist();
     renderAll();
@@ -319,7 +320,7 @@
       if (manual && Date.now() - notifiedAt > 1500) toast('Atualizado ✓');
     }, function (e) {
       btn.classList.remove('spin');
-      if (e && e.code === 'AUTH') { showSetup('O código de acesso já não é válido. Pede um link novo.'); return; }
+      if (e && e.code === 'AUTH') { showSetup('Este aparelho foi desligado. Entra outra vez com o teu nome e palavra-passe, ou pede um link novo.'); return; }
       if (e && /desconhecido/i.test(e.message || '')) return legacyInit();
       st.loadErr = errMsg(e);
       if (manual || !st.loaded) toast(errMsg(e), { err: true });
@@ -377,6 +378,23 @@
     }).then(hex);
   }
   function foldName(t) { return String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toLowerCase(); }
+  /** Servidor v9: cada aparelho troca o código original por um só dele, sem ninguém ter de fazer nada. O novo só fica depois de provado. */
+  var devDone = false;
+  function deviceSync() {
+    if (devDone || !CFG || st.serverV < 9) return;
+    var tag = (ui.me || '') + '|' + devName();
+    if (CFG.id && CFG.dn === tag) { devDone = true; return; }
+    devDone = true;
+    var old = CFG;
+    api('device', [{ who: ui.me || '', dev: devName() }]).then(function (r) {
+      if (CFG !== old) return;
+      if (!r.t) { CFG = Object.assign({}, old, { id: r.id, dn: tag }); lsSet(STORE, CFG); return; }
+      return fetch(old.u, { method: 'POST', redirect: 'follow', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ token: r.t, fn: 'loginInfo', args: [] }) }).then(function (x) { return x.json(); }).then(function (x) {
+        if (!(x && x.ok) || CFG !== old) return;
+        CFG = { u: old.u, t: r.t, id: r.id, dn: tag }; lsSet(STORE, CFG); pushResync();
+      });
+    }).catch(function () {});   // sem rede: fica tudo como estava e tenta na próxima abertura
+  }
   function devName() {
     var m = /\(([^)]*)\)/.exec(navigator.userAgent) || ['', ''], a = /Android [\d.]+; ([^;)]+)/.exec(m[1]);
     return a && a[1].length > 1 ? a[1] : /Android/.test(m[1]) ? 'Android' : /iPhone|iPad/.test(m[1]) ? 'iPhone ou iPad' : /Windows/.test(m[1]) ? 'Windows' : /Mac/.test(m[1]) ? 'Mac' : 'Outro';
@@ -411,7 +429,7 @@
 
   /** Definições: criar/mudar a palavra-passe, link de entrada (sem código) e telemóveis que entraram com ela. */
   function loginCard() {
-    var card = h('div', { class: 'card stack' }, cardHead('Entrar com palavra-passe', 'Para abrir a app noutro telemóvel ou computador'));
+    var card = h('div', { class: 'card stack' }, cardHead('Palavras-passe e aparelhos', 'Entrar noutro telemóvel ou computador e ver quem está ligado'));
     if (st.serverV < 8) { card.append(h('div', { class: 'muted', text: 'Precisa do código da folha na versão 8.' })); return card; }
     var info = h('div', { class: 'hint', role: 'status', text: 'A ver…' }), list = h('div'), err = h('div', { class: 'err-inline', role: 'alert' });
     var who = segCtl('lg', [conf.p1, conf.p2], myName(), function () { draw(); });
@@ -425,11 +443,13 @@
       if (!cur) return;
       info.textContent = cur[w()] ? who.get() + ' já tem palavra-passe. Podes mudá-la aqui.' : who.get() + ' ainda não tem palavra-passe.';
       list.textContent = '';
-      if (cur.sessions.length) list.append(h('div', { class: 'lbl', text: 'Quem entrou com palavra-passe' }));
+      if (cur.sessions.length) list.append(h('div', { class: 'lbl', text: st.serverV >= 9 ? 'Aparelhos ligados' : 'Quem entrou com palavra-passe' }));
+      if (st.serverV < 9) list.append(h('div', { class: 'hint', text: 'Os telemóveis ligados pelo link antigo só aparecem aqui com o código da folha na versão 9.' }));
+      var day = function (t) { var dt = new Date(t); return fmtDate(dt.getFullYear() + '-' + p2n(dt.getMonth() + 1) + '-' + p2n(dt.getDate())); };
       cur.sessions.forEach(function (x) {
-        var dt = new Date(x.at);
-        list.append(h('div', { class: 'xrow', style: 'cursor:default;align-items:center' }, h('span', { class: 'xl' }, h('span', { class: 'xt', text: (x.who === 'p2' ? conf.p2 : conf.p1) + ' · ' + (x.dev || 'telemóvel') }), h('span', { class: 'xs', text: 'desde ' + fmtDate(dt.getFullYear() + '-' + p2n(dt.getMonth() + 1) + '-' + p2n(dt.getDate())) })),
-          confirmBtn('Desligar', 'Confirmar', function () { call('dropSession', [x.id], function (r) { draw(r); toast('Desligado ✓'); }); }, 'ghost sm danger')));
+        var mine = cur.cur && x.id === cur.cur, name = x.who === 'p2' ? conf.p2 : x.who === 'p1' ? conf.p1 : 'Por identificar';
+        list.append(h('div', { class: 'xrow', style: 'cursor:default;align-items:center' }, h('span', { class: 'xl' }, h('span', { class: 'xt', text: name + ' · ' + (x.dev || 'aparelho') }), h('span', { class: 'xs', text: mine ? 'este aparelho' : (x.seen ? 'usado pela última vez a ' + day(x.seen) : 'desde ' + day(x.at)) })),
+          mine ? null : confirmBtn('Desligar', 'Confirmar', function () { call('dropSession', [x.id], function (r) { draw(r); toast('Desligado ✓'); }); }, 'ghost sm danger')));
       });
     }
     function p2n(n) { return ('0' + n).slice(-2); }
@@ -698,15 +718,20 @@
   /* ====================== importar extrato ======================
    * O ficheiro é lido neste telemóvel (extrato.js). Cada despesa guardada leva nas notas «Banco: …»: é com isso que,
    * no mês seguinte e em qualquer dos telemóveis, a app reconhece a loja e percebe o que já foi lançado. */
-  var IGNKEY = 'despesas.ign.v1', imp = null;
+  var IGNKEY = 'despesas.ign.v1', SAMEKEY = 'despesas.igual.v1', LASTIMP = 'despesas.imp.v1', imp = null;
   function ignKey(t) { return Extrato.words(t).slice(0, 4).join(' '); }
+  function movKey(r) { return [imp.acct, Extrato.label(r.t), r.d, r.v].join('|'); }
+  /** Decisões «é a mesma» / «são as duas verdadeiras», para não voltar a perguntar neste telemóvel. */
+  function decided(k, set) { var m = lsGet(SAMEKEY) || {}; if (set) { m[k] = Date.now(); var ks = Object.keys(m); if (ks.length > 400) ks.sort(function (a, b) { return m[a] - m[b]; }).slice(0, 100).forEach(function (x) { delete m[x]; }); lsSet(SAMEKEY, m); } return !!m[k]; }
 
   function openImport(file) {
-    imp = { acct: ui.impAcct === 'me' ? 'me' : 'joint', res: null, sec: 0, items: [], busy: false, msg: '', bad: false, mask: '' };
-    pushSheet({ kind: 'import', title: 'Importar extrato', render: function (body) { imp.body = body; drawImport(); if (file) { var f = file; file = null; impRead(f); } } });
+    imp = { acct: '', file: file || null, res: null, sec: 0, items: [], left: [], busy: false, saving: false, msg: '', bad: false, mask: '', note: '' };
+    pushSheet({ kind: 'import', title: 'Conferir extrato', render: function (body) { imp.body = body; if (imp.res && imp.acct) impSync(); drawImport(); } });
+    if (file) impRead(file);   // vai lendo enquanto a pessoa diz de quem é a conta
   }
-  function impOwner() { return imp.acct === 'me' ? myName() : ''; }
-  function impCats() { return imp.acct === 'me' && personalOn() ? conf.cats.concat(conf.pcats) : conf.cats; }
+  function impOwner() { return imp.acct === 'p1' ? conf.p1 : imp.acct === 'p2' ? conf.p2 : ''; }
+  function acctName(a) { return a === 'p1' ? 'Conta de ' + conf.p1 : a === 'p2' ? 'Conta de ' + conf.p2 : conf.joint; }
+  function impCats() { return impOwner() && personalOn() ? conf.cats.concat(conf.pcats) : conf.cats; }
 
   function impRead(file) {
     if (!file || imp.busy) return;
@@ -714,25 +739,49 @@
     imp.busy = true; imp.bad = false; imp.mask = ''; imp.msg = 'A ler o extrato…'; drawImport();
     Promise.all([js('fatura.js'), js('extrato.js')]).then(function () { return Extrato.read(file); }).then(function (r) {
       if (imp !== me) return;
-      imp.busy = false; imp.msg = ''; imp.res = r; imp.sec = 0; impBuild(); drawImport();
+      imp.busy = false; imp.msg = ''; imp.res = r; imp.sec = 0; if (imp.acct) impBuild(); drawImport();
     }).catch(function (e) {
       if (imp !== me) return;
-      imp.busy = false; imp.bad = true; imp.msg = errMsg(e); imp.mask = (e && e.mask) || ''; drawImport();
+      imp.busy = false; imp.bad = true; imp.file = null; imp.msg = errMsg(e); imp.mask = (e && e.mask) || ''; drawImport();
     });
   }
 
-  /** Decide, para cada movimento: despesa nova, já lançada ou a deixar de fora. */
+  /** O que já está lançado, incluindo o que este telemóvel ainda tem por enviar. */
+  function impKnown() {
+    return st.all.concat(qGet().map(function (q) { return { d: q.p.date, c: q.p.category, s: q.p.desc, v: q.p.value, p: q.p.payer || '', h: '', x: '', n: q.p.notes || '', pend: true }; }));
+  }
   function impBuild() {
-    var rows = imp.res.sections[imp.sec].rows, mem = Extrato.history(st.all), cats = impCats(), ign = lsGet(IGNKEY) || {};
-    var names = [conf.p1, conf.p2], dup = Extrato.match(rows, st.all, { payer: impOwner() });
-    imp.items = rows.map(function (r, i) {
-      var g = Extrato.predict(r.t, mem, { cats: cats }), why = Extrato.skip(r, names);
-      var it = { r: r, c: g.c, s: g.s, x: g.x, h: g.h, level: g.level, on: true, kind: 'new', key: ignKey(r.t) };
-      if (dup[i]) { it.kind = 'dup'; it.dup = dup[i]; it.on = false; }
-      else if (why) { it.kind = 'skip'; it.why = why; it.on = false; }
-      else if (ign[it.key]) { it.kind = 'skip'; it.why = 'deixaste de fora da última vez'; it.on = false; }
-      return it;
+    var rows = imp.res.sections[imp.sec].rows, mem = Extrato.history(st.all), cats = impCats(), names = [conf.p1, conf.p2];
+    imp.items = rows.map(function (r) {
+      var g = Extrato.predict(r.t, mem, { cats: cats });
+      return { r: r, c: g.c, g: g.c, s: g.s, x: g.x, h: g.h, level: g.level, on: true, why: Extrato.skip(r, names), key: ignKey(r.t) };
     });
+    impSync();
+  }
+  function impCompare(owner, items) {
+    return Extrato.reconcile(items.map(function (i) { return i.r; }), impKnown(), { payer: owner, joint: conf.joint, cat: function (i) { return items[i].g; }, skip: function (i) { return !!items[i].why; } });
+  }
+  /** Volta a comparar com o que está na app agora, sem perder o que a pessoa já decidiu aqui. */
+  function impSync() {
+    var rec = impCompare(impOwner(), imp.items), ign = lsGet(IGNKEY) || {}, count = {};
+    imp.items.forEach(function (it, i) {
+      var m = rec.rows[i]; it.m = m;
+      if (it.sent) { it.kind = 'sent'; return; }
+      if (it.force) it.kind = 'new';
+      else if (m.st === 'same' || (m.st === 'maybe' && (it.same || decided(movKey(it.r))))) it.kind = 'dup';
+      else if (m.st === 'maybe') it.kind = 'maybe';
+      else if (!it.want && (it.why || ign[it.key])) it.kind = 'skip';
+      else it.kind = 'new';
+    });
+    var twinKey = function (it) { return Extrato.words(it.r.t).slice(0, 2).join(' ') + '|' + it.r.d + '|' + it.r.v; };
+    imp.items.forEach(function (it) { var k = twinKey(it); count[k] = (count[k] || 0) + 1; });
+    imp.items.forEach(function (it) { it.multi = count[twinKey(it)]; });
+    var batch = function (e) { return e.s === e.c + ' · ' + MONTHS[+e.d.slice(5, 7) - 1]; };
+    imp.left = rec.left.filter(function (x) { return !x.e.pend && !batch(x.e); });
+    // a conta escolhida será a certa? vê se o extrato encaixa muito melhor noutra
+    imp.other = '';
+    var hits = function (r) { return r.rows.filter(function (m) { return m.st === 'same'; }).length; }, mine = hits(rec), best = mine + 2;
+    ['joint', 'p1', 'p2'].forEach(function (a) { if (a === imp.acct) return; var n = hits(impCompare(a === 'joint' ? '' : conf[a], imp.items)); if (n > best) { best = n; imp.other = a; imp.otherN = n; } });
   }
   function impPayload(it) {
     var me = impOwner(), pers = me && isPers(it.c) && conf.cats.indexOf(it.c) < 0;
@@ -743,23 +792,48 @@
     };
   }
 
+  /** Um lado da comparação: valor, dia, nome e conta. */
+  function sideBox(title, v, d, name, sub, btn) {
+    return h('div', { class: 'side' }, h('div', { class: 'lbl', text: title }), h('b', { text: money(v) }), h('div', { class: 'sd', text: fmtDate(d) }), h('div', { class: 'sn', text: name }), sub ? h('div', { class: 'xs', text: sub }) : null, btn || null);
+  }
+  function sideExp(title, e, btn) { return sideBox(title, e.v, e.d, e.s, e.c + ' · ' + (e.p || conf.joint) + (e.pend ? ' · por enviar' : Extrato.noteOf(e) ? ' · veio de um extrato' : ''), btn); }
+  function sidesOf(it) {
+    var g = h('div', { class: 'sides' }, sideBox('No banco', -it.r.v, it.r.d, Extrato.label(it.r.t), acctName(imp.acct)));
+    var c = h('div', { class: 'sidecol' }); it.m.es.forEach(function (e, i) { c.append(sideExp(it.m.es.length > 1 ? 'Na app (' + (i + 1) + ')' : 'Na app', e)); }); g.append(c);
+    return g;
+  }
+
   function drawImport() {
     var body = imp.body;
     if (!body || !body.isConnected) return;
     body.textContent = '';
-    var fi = h('input', { type: 'file', hidden: true, accept: '.pdf,.xlsx,.csv,.txt,application/pdf,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv', 'aria-label': 'Ficheiro do extrato' });
-    fi.addEventListener('change', function () { impRead(fi.files && fi.files[0]); });
-    var acct = segCtl('imp', [conf.joint, 'Conta de ' + myName()], imp.acct === 'me' ? 'Conta de ' + myName() : conf.joint, function (v) {
-      imp.acct = same(v, conf.joint) ? 'joint' : 'me'; ui.impAcct = imp.acct; lsSet(UIKEY, ui); if (imp.res) { impBuild(); drawImport(); } else drawImport();
-    });
-    var top = h('div', { class: 'card stack' }, h('div', null, h('div', { class: 'lbl', style: 'margin-top:0', text: 'De que conta é o extrato' }), acct.el));
+
+    /* ---- 1. de quem é a conta ---- */
+    if (!imp.acct) {
+      var ask = h('div', { class: 'card stack' }, h('div', { class: 'card-t', text: 'De quem é a conta deste extrato?' }));
+      if (imp.file) ask.append(h('div', { class: 'hint', style: 'margin:0', text: 'Recebi «' + imp.file.name + '». Ainda não foi lançado nada.' }));
+      var meK = ui.me === 'p2' ? 'p2' : 'p1', otK = meK === 'p1' ? 'p2' : 'p1';
+      [['joint', 'Nossa', conf.joint], [meK, ui.me ? 'Minha' : 'De ' + conf[meK], 'Conta de ' + conf[meK]], [otK, 'De ' + conf[otK], 'Conta de ' + conf[otK]]].forEach(function (o) {
+        ask.append(h('button', { type: 'button', class: 'ghost block acctbtn', 'data-acct': o[0], onclick: function () { imp.acct = o[0]; if (imp.res) impBuild(); drawImport(); } }, h('strong', { text: o[1] }), h('span', { class: 'xs', text: o[2] })));
+      });
+      if (imp.bad) ask.append(h('div', { class: 'err-inline', role: 'alert', text: imp.msg }));
+      body.append(ask);
+      return;
+    }
+
+    var top = h('div', { class: 'card stack' }, h('div', { class: 'acctline' }, h('strong', { text: acctName(imp.acct) }),
+      h('button', { type: 'button', class: 'link', text: 'Mudar', disabled: imp.saving, onclick: function () { imp.acct = ''; imp.items = []; drawImport(); } })));
     body.append(top);
+
+    /* ---- 2. ficheiro ---- */
     if (!imp.res) {
+      var fi = h('input', { type: 'file', hidden: true, accept: '.pdf,.xlsx,.csv,.txt,application/pdf,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv', 'aria-label': 'Ficheiro do extrato' });
+      fi.addEventListener('change', function () { impRead(fi.files && fi.files[0]); });
       top.append(
-        h('div', { class: 'hint', text: imp.acct === 'me' ? 'As despesas ficam pagas por ' + myName() + ': podes pô-las como pessoais ou da casa.' : 'As despesas ficam como pagas pela conta conjunta.' }),
+        h('div', { class: 'hint', text: impOwner() ? 'O que lançares fica pago por ' + impOwner() + ', como pessoal ou da casa.' : 'O que lançares fica pago pela conta conjunta.' }),
         h('button', { type: 'button', class: 'primary', disabled: imp.busy, text: imp.busy ? 'A ler…' : 'Escolher ficheiro (PDF ou Excel)', onclick: function () { fi.click(); } }), fi,
         imp.msg ? h('div', { class: imp.bad ? 'err-inline' : 'hint', role: 'status', text: imp.msg }) : null,
-        h('div', { class: 'hint', text: 'O extrato é lido neste telemóvel e não é guardado nem enviado. Só segue para a vossa folha o que confirmares a seguir. Também podes partilhar o PDF da app do banco para «Despesas».' }));
+        h('div', { class: 'hint', text: 'O extrato é lido neste telemóvel e não é guardado nem enviado. Nada é lançado sem carregares em «Guardar».' }));
       if (imp.mask) top.append(h('details', null, h('summary', { text: 'Ajudar a corrigir' }),
         h('div', { class: 'hint', text: 'Isto mostra só o desenho do ficheiro, com letras trocadas por x e algarismos por 9. Podes copiar e enviar ao Claude.' }),
         h('pre', { class: 'maskpre', text: imp.mask }),
@@ -767,7 +841,8 @@
       return;
     }
 
-    var sec = imp.res.sections[imp.sec], n = { 'new': [], dup: [], skip: [] };
+    /* ---- 3. conferir ---- */
+    var sec = imp.res.sections[imp.sec], n = { 'new': [], dup: [], maybe: [], skip: [], sent: [] };
     imp.items.forEach(function (it) { n[it.kind].push(it); });
     if (imp.res.sections.length > 1) {
       var ss = h('select', { 'aria-label': 'Conta dentro do extrato' });
@@ -776,31 +851,59 @@
       ss.addEventListener('change', function () { imp.sec = +ss.value; impBuild(); drawImport(); });
       top.append(h('div', null, h('div', { class: 'lbl', text: 'O extrato tem várias contas' }), ss));
     }
-    var ds = sec.rows.map(function (r) { return r.l; }).sort();
+    var ds = sec.rows.map(function (r) { return r.l; }).sort(), twins = imp.left.filter(function (x) { return x.twin && !decided('par|' + pairKey(x)); }), alone = imp.left.filter(function (x) { return twins.indexOf(x) < 0; });
+    function pairKey(x) { return [x.e.d, x.e.s, x.e.v, x.twin.d, x.twin.s].join('|'); }
+    var stat = function (k, t, cls) { return h('div', { class: 'stat' + (cls && k ? ' ' + cls : '') }, h('b', { text: String(k) }), h('span', { text: t })); };
     top.append(h('div', null,
-      h('div', { class: 'card-t', text: (imp.res.bank ? imp.res.bank + ' · ' : '') + fmtDate(ds[0]) + ' a ' + fmtDate(ds[ds.length - 1]) }),
-      h('div', { class: 'card-sub', text: sec.rows.length + ' movimentos: ' + n['new'].length + ' para lançar, ' + n.dup.length + ' já lançados, ' + n.skip.length + ' de fora' }),
-      h('div', { class: sec.ok === false ? 'err-inline' : 'hint', text: sec.ok ? '✓ Os valores batem certo com o saldo do banco.' : sec.ok === false ? 'Atenção: os valores lidos não batem certo com o saldo do banco. Confere-os antes de guardar.' : 'O ficheiro não traz o saldo, por isso não deu para conferir os valores.' })));
-
+      h('div', { class: 'card-sub', text: (imp.res.bank ? imp.res.bank + ' · ' : '') + fmtDate(ds[0]) + ' a ' + fmtDate(ds[ds.length - 1]) + ' · ' + sec.rows.length + ' movimentos' }),
+      h('div', { class: 'stats' }, stat(n.dup.length + n.sent.length, 'já na app'), stat(n.maybe.length + twins.length, 'para decidires', 'warn'), stat(n['new'].length, 'novas'), stat(n.skip.length, 'de fora')),
+      h('div', { class: sec.ok === false ? 'err-inline' : 'hint', text: sec.ok ? '✓ Os valores lidos batem certo com o saldo do banco.' : sec.ok === false ? 'Atenção: os valores lidos não batem certo com o saldo do banco. Confere-os antes de guardar.' : 'O ficheiro não traz o saldo, por isso não deu para conferir os valores.' })));
+    if (imp.note) body.append(h('div', { class: 'banner', role: 'status', text: imp.note }));
+    if (imp.other) body.append(h('div', { class: 'banner' }, h('div', { text: 'Este extrato parece ser de outra conta: ' + imp.otherN + ' movimentos encaixam em «' + acctName(imp.other) + '».' }),
+      h('button', { type: 'button', class: 'link', text: 'Mudar para ' + acctName(imp.other), onclick: function () { imp.acct = imp.other; impBuild(); drawImport(); } })));
     var bw = impBatchWarn(n['new']);
     if (bw) body.append(h('div', { class: 'banner', text: bw }));
 
-    var saveBtn = h('button', { type: 'button', class: 'primary impsave' }), err = h('div', { class: 'err-inline', role: 'alert', text: imp.bad ? imp.msg : '' });
-    function sum() {
-      var ok = n['new'].filter(function (it) { return it.on && it.c; }), no = n['new'].filter(function (it) { return it.on && !it.c; }).length;
-      saveBtn.disabled = imp.busy || !ok.length;
-      saveBtn.textContent = imp.busy ? 'A guardar…' : ok.length ? 'Guardar ' + ok.length + (ok.length === 1 ? ' despesa · ' : ' despesas · ') + money(ok.reduce(function (a, it) { return a - it.r.v; }, 0)) : 'Nada para guardar';
-      left.textContent = no ? (no === 1 ? '1 despesa ainda sem categoria não é guardada.' : no + ' despesas ainda sem categoria não são guardadas.') : '';
+    /* talvez repetidas: banco e app lado a lado */
+    if (n.maybe.length) {
+      var mc = h('div', { class: 'card', id: 'impMaybe' }, cardHead('Será a mesma? · ' + n.maybe.length, 'Compara as duas. Enquanto não decidires, não é lançada.'));
+      n.maybe.forEach(function (it) {
+        mc.append(h('div', { class: 'pairbox' }, sidesOf(it), h('div', { class: 'hint', text: 'Dúvida: ' + it.m.why.join('; ') + '.' }),
+          h('div', { class: 'btn-row' },
+            h('button', { type: 'button', class: 'ghost', text: 'É a mesma', onclick: function () { it.same = true; decided(movKey(it.r), true); impSync(); drawImport(); } }),
+            h('button', { type: 'button', class: 'ghost', text: 'São diferentes', onclick: function () { it.force = true; it.on = true; impSync(); drawImport(); } }))));
+      });
+      body.append(mc);
     }
-    var left = h('div', { class: 'hint', role: 'status' });
+    /* repetidas dentro da app */
+    if (twins.length) {
+      var tc = h('div', { class: 'card', id: 'impTwins' }, cardHead('Repetidas na app? · ' + twins.length, 'O banco só tem uma destas (ou nenhuma). Se for a mesma compra, apaga a que está a mais.'));
+      twins.forEach(function (x) {
+        var inBank = imp.items.some(function (it) { return it.m.es.indexOf(x.twin) >= 0; });
+        var del = function (e) { return e.pend ? null : confirmBtn('Apagar esta', 'Confirmar', function () { impDelete(e); }, 'ghost sm danger'); };
+        tc.append(h('div', { class: 'pairbox' }, h('div', { class: 'sides' }, sideExp(inBank ? 'Na app · está no banco' : 'Na app (1)', x.twin, del(x.twin)), sideExp(inBank ? 'Na app · não está no banco' : 'Na app (2)', x.e, del(x.e))),
+          h('button', { type: 'button', class: 'link', text: 'São duas compras verdadeiras', onclick: function () { decided('par|' + pairKey(x), true); drawImport(); } })));
+      });
+      body.append(tc);
+    }
 
+    /* novas */
+    var saveBtn = h('button', { type: 'button', class: 'primary impsave' }), err = h('div', { class: 'err-inline', role: 'alert', text: imp.bad ? imp.msg : '' }), left = h('div', { class: 'hint', role: 'status' });
+    function sum() {
+      var ok = n['new'].filter(function (it) { return it.on && it.c; }), no = n['new'].filter(function (it) { return it.on && !it.c; }).length, t = [];
+      saveBtn.disabled = imp.saving || !ok.length;
+      saveBtn.textContent = imp.saving ? 'A guardar…' : ok.length ? 'Guardar ' + ok.length + (ok.length === 1 ? ' despesa · ' : ' despesas · ') + money(ok.reduce(function (a, it) { return a - it.r.v; }, 0)) : 'Nada para guardar';
+      if (no) t.push(no === 1 ? '1 sem categoria' : no + ' sem categoria');
+      if (n.maybe.length) t.push(n.maybe.length === 1 ? '1 por decidir' : n.maybe.length + ' por decidir');
+      left.textContent = t.length ? 'Não são guardadas: ' + t.join(' e ') + '.' : '';
+    }
     function row(it) {
       var tick = h('input', { type: 'checkbox', checked: it.on, 'aria-label': 'Lançar ' + it.s }), name = h('input', { type: 'text', class: 'impn', maxLength: 200, 'aria-label': 'Descrição' });
       name.value = it.s; name.addEventListener('input', function () { it.s = name.value; it.touched = true; });
       var sel = h('select', { 'aria-label': 'Categoria de ' + it.s, class: it.c ? '' : 'todo' });
       function group(lbl, list) { var g = h('optgroup', { label: lbl }); list.forEach(function (c) { g.append(h('option', { value: c, text: c })); }); sel.append(g); }
       sel.append(h('option', { value: '', text: 'Escolhe a categoria…' }));
-      if (imp.acct === 'me' && personalOn()) { group('Pessoal', conf.pcats); group('Da casa (pagaste do teu bolso)', conf.cats); } else conf.cats.forEach(function (c) { sel.append(h('option', { value: c, text: c })); });
+      if (impOwner() && personalOn()) { group('Pessoal', conf.pcats); group('Da casa (pago do bolso)', conf.cats); } else conf.cats.forEach(function (c) { sel.append(h('option', { value: c, text: c })); });
       sel.value = it.c || '';
       var TAG = { sure: '', maybe: 'parecida com outra: confirma', type: 'sugestão: confirma', '': '' };
       var tag = h('span', { class: 'imptag', text: it.c ? TAG[it.level] : '' });
@@ -811,11 +914,13 @@
         if (k) { toast('Também pus em ' + k + (k === 1 ? ' despesa igual' : ' despesas iguais')); drawImport(); return; }
         sel.className = it.c ? '' : 'todo'; tag.textContent = ''; sum();
       });
-      tick.addEventListener('change', function () { it.on = tick.checked; el.classList.toggle('off', !it.on); sum(); });
+      tick.addEventListener('change', function () { it.on = tick.checked; it.off = !it.on; el.classList.toggle('off', !it.on); sum(); });
       var el = h('div', { class: 'improw' + (it.on ? '' : ' off') },
         h('label', { class: 'impc' }, tick), h('div', { class: 'impm' },
           h('div', { class: 'impt' }, name, h('b', { class: it.r.v > 0 ? 'neg' : '', text: money(-it.r.v) })),
-          h('div', { class: 'xs', text: fmtDate(it.r.d) + ' · ' + Extrato.label(it.r.t) }), sel, tag));
+          h('div', { class: 'xs', text: fmtDate(it.r.d) + ' · ' + Extrato.label(it.r.t) }), sel, tag,
+          it.multi > 1 ? h('span', { class: 'imptag', text: 'O banco tem ' + it.multi + ' iguais neste dia: são compras separadas.' }) : null,
+          it.force ? h('button', { type: 'button', class: 'link', text: 'Voltar a pôr como repetida', onclick: function () { it.force = false; impSync(); drawImport(); } }) : null));
       return el;
     }
     function list(title, sub, items) {
@@ -824,25 +929,38 @@
       items.forEach(function (it) { c.append(row(it)); });
       body.append(c);
     }
-    function aside(title, items, line, act) {
-      if (!items.length) return;
-      var d = h('details', null, h('summary', { text: title + ' · ' + items.length }));
-      items.forEach(function (it) {
-        d.append(h('div', { class: 'xrow', style: 'cursor:default' }, h('span', { class: 'xl' }, h('span', { class: 'xt', text: Extrato.label(it.r.t) }), h('span', { class: 'xs', text: fmtDate(it.r.d) + ' · ' + line(it) }),
-          h('button', { type: 'button', class: 'link', text: act, onclick: function () { it.kind = 'new'; it.on = true; it.touched = true; drawImport(); } })), h('span', { class: 'xv' + (it.r.v > 0 ? ' neg' : ''), text: money(it.r.v) })));
-      });
-      body.append(h('div', { class: 'card' }, d));
-    }
     var pend = n['new'].filter(function (it) { return !it.c || it.level === 'maybe' || it.level === 'type'; }), known = n['new'].filter(function (it) { return pend.indexOf(it) < 0; });
     pend.sort(function (a, b) { return (a.c ? 1 : 0) - (b.c ? 1 : 0); });
-    list('Para confirmares', 'O que escolheres aqui fica aprendido para os próximos meses.', pend);
-    list('Reconhecidas', 'Iguais a despesas que já lançaram antes.', known);
-    if (!n['new'].length) body.append(h('div', { class: 'card empty', text: imp.bad ? 'A ligação falhou a meio, mas confirmei na folha: já está tudo guardado.' : 'Não há despesas novas neste extrato.' }));
-    aside('Já lançadas', n.dup, function (it) { return 'igual a «' + it.dup.e.s + '» de ' + fmtDate(it.dup.e.d); }, 'Lançar na mesma');
-    aside('Ficam de fora', n.skip, function (it) { return it.why; }, 'Afinal é para lançar');
+    list('Faltam na app: confirma a categoria', 'O que escolheres aqui fica aprendido para os próximos meses.', pend);
+    list('Faltam na app: reconhecidas', 'Lojas que já lançaram antes.', known);
+    if (!n['new'].length && !n.maybe.length && !twins.length) body.append(h('div', { class: 'card empty', text: alone.length ? 'Nada em falta: tudo o que o banco tem já está na app. Vê em baixo o que está só na app.' : 'Tudo certo ✓ O que o banco tem já está na app, sem repetidas.' }));
+
+    /* para consultar */
+    function fold(id, title, sub, items, draw1) {
+      if (!items.length) return;
+      var d = h('details', { id: id }, h('summary', { text: title + ' · ' + items.length }), sub ? h('div', { class: 'hint', text: sub }) : null);
+      items.forEach(function (x) { d.append(draw1(x)); });
+      body.append(h('div', { class: 'card' }, d));
+    }
+    fold('impDup', 'Já na app', 'O banco de um lado, a vossa despesa do outro. Não são lançadas outra vez.', n.dup, function (it) {
+      return h('div', { class: 'pairbox' }, sidesOf(it), h('button', { type: 'button', class: 'link', text: 'Afinal não é a mesma: adicionar', onclick: function () { it.force = true; it.on = true; it.same = false; impSync(); drawImport(); } }));
+    });
+    fold('impAlone', 'Só na app', 'Estão lançadas nesta conta e neste período, mas o banco não as tem. Podem ter sido pagas por outra conta ou ainda não terem chegado ao banco.', alone, function (x) { return expRow(x.e); });
+    fold('impSkip', 'Ficam de fora', 'Não parecem despesas. Não são lançadas.', n.skip, function (it) {
+      return h('div', { class: 'xrow', style: 'cursor:default' }, h('span', { class: 'xl' }, h('span', { class: 'xt', text: Extrato.label(it.r.t) }), h('span', { class: 'xs', text: fmtDate(it.r.d) + ' · ' + (it.why || 'deixaste de fora da última vez') }),
+        h('button', { type: 'button', class: 'link', text: 'Afinal é para lançar', onclick: function () { it.want = true; it.on = true; impSync(); drawImport(); } })), h('span', { class: 'xv' + (it.r.v > 0 ? ' neg' : ''), text: money(it.r.v) }));
+    });
     if (n['new'].length) body.append(h('div', { class: 'impfoot' }, err, left, saveBtn));
+    else if (imp.bad) top.append(err);
     sum();
-    saveBtn.addEventListener('click', function () { impSave(n['new']); });
+    saveBtn.addEventListener('click', impSave);
+  }
+
+  function impDelete(e) {
+    call('deleteExpense', [e.r, orig(e)], function (r) {
+      applyData(r.data); if (imp && imp.res && imp.acct) { impSync(); drawImport(); }
+      toast('Despesa apagada', { action: { label: 'Anular', fn: function () { restore(e); } } });
+    });
   }
 
   /** Se os gastos pessoais desse mês já foram lançados por totais («Roupa · novembro»), avisa para não contar duas vezes. */
@@ -852,44 +970,89 @@
     items.forEach(function (it) { ms[it.r.d.slice(0, 7)] = 1; });
     st.pexp.forEach(function (e) { if (ms[e.d.slice(0, 7)] && same(e.p, me) && e.s === e.c + ' · ' + MONTHS[+e.d.slice(5, 7) - 1]) hit[e.s] = money(e.v); });
     var k = Object.keys(hit);
-    return k.length ? 'Já escreveste totais deste mês à mão (' + k.map(function (x) { return x + ': ' + hit[x]; }).join('; ') + '). Se guardares também as linhas do extrato, contam duas vezes: apaga esses totais ou tira aqui as linhas.' : '';
+    return k.length ? 'Já há totais deste mês escritos à mão (' + k.map(function (x) { return x + ': ' + hit[x]; }).join('; ') + '). Se guardares também as linhas do extrato, contam duas vezes: apaga esses totais ou tira aqui as linhas.' : '';
   }
 
-  function impSave(items) {
-    if (imp.busy) return;
-    var me = imp, todo = items.filter(function (it) { return it.on && it.c; }), done = 0, total = 0, ign = lsGet(IGNKEY) || {};
+  /** Quantas despesas iguais a esta (mesmo texto do banco, dia, valor e conta) existem na folha. */
+  function impCount(it) {
+    var p = impPayload(it);
+    return st.all.filter(function (e) { return e.d === p.date && Math.abs(e.v - p.value) < 0.005 && (e.p || '') === p.payer && Extrato.noteOf(e) === Extrato.label(it.r.t); }).length;
+  }
+
+  function impSave() {
+    if (imp.saving) return;
+    var me = imp, done = [], ign = lsGet(IGNKEY) || {};
     if (navigator.onLine === false) { toast('Para guardar o extrato é preciso internet.', { err: true }); return; }
-    items.forEach(function (it) { if (!it.on) ign[it.key] = 1; else if (it.c) delete ign[it.key]; });
+    var pick = function () { return me.items.filter(function (it) { return it.kind === 'new' && it.on && it.c; }); }, before = pick();
+    if (!before.length) return;
+    me.items.forEach(function (it) { if (it.kind === 'new') { if (it.off) ign[it.key] = 1; else if (it.on && it.c) delete ign[it.key]; } });
     lsSet(IGNKEY, ign);
-    imp.busy = true; imp.bad = false; busy = true; drawImport();
+    me.saving = true; me.bad = false; me.note = ''; busy = true; drawImport();
     function end(e) {
-      busy = false; if (imp !== me) return;
-      imp.busy = false; imp.bad = !!e; imp.msg = e ? errMsg(e) + (done ? ' Já ficaram guardadas ' + done + '.' : '') : '';
-      if (!e) { closeSheet(); toast('Guardado ✓  ' + done + (done === 1 ? ' despesa · ' : ' despesas · ') + money(total)); return; }
-      drawImport();
+      busy = false; me.saving = false;
+      if (done.length) lsSet(LASTIMP, { at: Date.now(), acct: me.acct, list: done.map(function (it) { var p = impPayload(it); return { d: p.date, c: p.category, s: p.desc, v: p.value, p: p.payer, h: p.room, x: p.split, n: p.notes }; }) });
+      renderBatchCard();
+      if (imp !== me) return;
+      me.bad = !!e; me.msg = e ? errMsg(e) : '';
+      impSync();
+      var rest = me.items.some(function (it) { return it.kind === 'maybe' || it.kind === 'new'; }) || me.left.some(function (x) { return x.twin; });
+      if (done.length) toast('Guardado ✓  ' + done.length + (done.length === 1 ? ' despesa' : ' despesas') + ' · ' + money(done.reduce(function (a, it) { return a - it.r.v; }, 0)));
+      if (!e && !rest) { closeSheet(); return; }
+      if (!e) me.note = 'Guardei ' + done.length + (done.length === 1 ? ' despesa' : ' despesas') + '. Em baixo está o que ficou por tratar.';
+      drawImport(); $('#sheet .panel').scrollTop = 0;
     }
-    function next() {
-      var part = todo.slice(0, 40);
-      if (!part.length) return end();
-      ownUntil = Date.now() + 20000;
-      return api('addExpenses', [part.map(impPayload), true, ui.me || '']).then(function (r) {
-        part.forEach(function (it) { it.sent = true; total -= it.r.v; }); done += part.length; todo = todo.slice(40);
-        me.items = me.items.filter(function (it) { return !it.sent; });
-        applyData(r.data);
-        return next();
-      }, function (e) {
-        if (e && e.code === 'AUTH') { busy = false; closeAllSheets(); showSetup('O código de acesso já não é válido. Pede um link novo.'); return; }
-        if (!(e && e.net)) return end(e);
-        // a rede caiu: o pedido pode ter chegado. Vai ver o que lá está e tira daqui o que já foi guardado.
-        return api('getAll').then(function (d) {
-          applyData(d);
-          var dup = Extrato.match(me.items.map(function (it) { return it.r; }), st.all, { payer: me.acct === 'me' ? myName() : '' });
-          me.items.forEach(function (it, i) { if (it.kind === 'new' && dup[i] && dup[i].again) { it.kind = 'dup'; it.dup = dup[i]; it.on = false; } });
-          end(new Error('A ligação falhou a meio. Confirmei o que já lá estava: podes carregar outra vez.'));
-        }, function () { me.stale = true; end(new Error('Sem ligação. Volta a escolher o ficheiro quando houver internet: a app não repete o que já tiver entrado.')); me.res = null; me.items = []; drawImport(); });
+    function auth(e) { if (e && e.code === 'AUTH') { busy = false; closeAllSheets(); showSetup('Este aparelho foi desligado. Entra outra vez.'); return true; } return false; }
+
+    // Antes de gravar vai ver o que está na folha neste instante: o outro pode ter lançado alguma entretanto.
+    api('getAll').then(function (d) {
+      applyData(d); impSync();
+      var now = pick(), gone = before.filter(function (it) { return now.indexOf(it) < 0; }).length;
+      if (gone) { me.note = (gone === 1 ? 'Entretanto apareceu na app 1 despesa parecida' : 'Entretanto apareceram na app ' + gone + ' despesas parecidas') + ' com as que ias guardar. Ainda não guardei nada: confirma e carrega outra vez.'; busy = false; me.saving = false; drawImport(); $('#sheet .panel').scrollTop = 0; return; }
+      var todo = now;
+      (function next() {
+        var part = todo.slice(0, 40);
+        if (!part.length) return end();
+        var was = part.map(impCount);
+        ownUntil = Date.now() + 20000;
+        return api('addExpenses', [part.map(impPayload), true, ui.me || '']).then(function (r) {
+          part.forEach(function (it) { it.sent = true; done.push(it); }); todo = todo.slice(40);
+          applyData(r.data);
+          return next();
+        }, function (e) {
+          if (auth(e)) return;
+          if (!(e && e.net)) return end(e);
+          // A rede caiu a meio: o pedido pode ter chegado. Conta o que lá está antes de deixar repetir.
+          return api('getAll').then(function (d2) {
+            applyData(d2);
+            var extra = {};
+            part.forEach(function (it, i) { var k = movKey(it.r); if (!(k in extra)) extra[k] = impCount(it) - was[i]; if (extra[k] > 0) { extra[k]--; it.sent = true; done.push(it); } });
+            end(part.every(function (it) { return it.sent; }) && todo.length <= 40 ? null : new Error('A ligação falhou a meio. O que chegou à folha já não aparece aqui: podes carregar outra vez.'));
+          }, function () {
+            me.res = null; me.items = []; me.file = null; busy = false; me.saving = false; me.bad = true;
+            me.msg = 'Sem ligação, e não consegui confirmar o que ficou guardado. Quando houver internet escolhe outra vez o ficheiro: o que já tiver entrado aparece como «já na app».'; drawImport();
+          });
+        });
+      })();
+    }, function (e) { if (!auth(e)) end(e); });
+  }
+
+  /** Anular a última importação: apaga só as que continuam como o extrato as deixou. */
+  function lastImport() {
+    var l = lsGet(LASTIMP);
+    if (!l || !l.list || st.serverV < 9 || Date.now() - l.at > 30 * 864e5) return null;
+    var used = {}, hit = [];
+    l.list.forEach(function (o) { for (var i = 0; i < st.all.length; i++) { var e = st.all[i]; if (!used[i] && ['d', 'c', 's', 'p', 'h', 'x', 'n'].every(function (k) { return (e[k] || '') === (o[k] || ''); }) && Math.abs(e.v - o.v) < 0.005) { used[i] = 1; hit.push(e); break; } } });
+    return hit.length ? { l: l, hit: hit } : null;
+  }
+  function undoImport() {
+    api('getAll').then(function (d) {
+      applyData(d); var u = lastImport();
+      if (!u) { toast('Já não há nada para anular.'); return; }
+      call('deleteExpenses', [u.hit.slice(0, 200).map(function (e) { return [e.r, orig(e)]; })], function (r) {
+        lsDel(LASTIMP); applyData(r.data);
+        toast('Importação anulada: ' + r.n + (r.n === 1 ? ' despesa apagada' : ' despesas apagadas') + (r.n < u.l.list.length ? '. As que mudaste entretanto ficaram.' : ''));
       });
-    }
-    next();
+    }, handleErr);
   }
 
   /** Formulário de despesa, usado para adicionar e para editar. Com gastos pessoais ligados, tem o modo Casa / Pessoal. */
@@ -1180,8 +1343,11 @@
     var pers = personalOn(), ext = !easy() && st.serverV >= 5;
     c.hidden = !(st.loaded && (pers || ext));
     if (c.hidden) return;
-    c.append(cardHead(ext ? 'Fechar o mês' : 'Gastos pessoais do mês', easy() ? '' : ext ? 'Anexa o extrato do banco ou escreve os totais à mão.' : 'Lança tudo de uma vez, só por categoria.'));
-    if (ext) c.append(h('button', { type: 'button', class: 'ghost block', text: 'Importar extrato do banco', onclick: function () { openImport(); } }));
+    c.append(cardHead(ext ? 'Fechar o mês' : 'Gastos pessoais do mês', easy() ? '' : ext ? 'Compara com o extrato do banco: vê o que falta e o que está repetido.' : 'Lança tudo de uma vez, só por categoria.'));
+    if (ext) c.append(h('button', { type: 'button', class: 'ghost block', text: 'Conferir com o extrato do banco', onclick: function () { openImport(); } }));
+    var u = ext && lastImport();
+    if (u) c.append(h('div', { class: 'hint', text: 'Último extrato: ' + u.hit.length + (u.hit.length === 1 ? ' despesa · ' : ' despesas · ') + money(u.hit.reduce(function (a, e) { return a + e.v; }, 0)) }),
+      confirmBtn('Anular este lançamento', 'Toca outra vez para apagar ' + (u.hit.length === 1 ? 'a despesa' : 'as ' + u.hit.length), undoImport, 'ghost block danger'));
     if (pers) c.append(h('button', { type: 'button', class: 'ghost block', text: ext ? 'Escrever gastos pessoais por categoria' : 'Lançar o mês de uma vez', onclick: function () { openBatch(); } }));
   }
 
@@ -1246,7 +1412,7 @@
           var all = qGet(); all.forEach(function (i) { if (i.id === it.id) { i.maybe = true; i.before = qCount(it.p); } }); qSet(all);
           return done(true);
         }
-        if (e && e.code === 'AUTH') { qBusy = false; showSetup('O código de acesso já não é válido. Pede um link novo.'); return; }
+        if (e && e.code === 'AUTH') { qBusy = false; showSetup('Este aparelho foi desligado. Entra outra vez com o teu nome e palavra-passe, ou pede um link novo.'); return; }
         var all2 = qGet(); all2.forEach(function (i) { if (i.id === it.id) i.bad = errMsg(e); }); qSet(all2);   // recusada pelo servidor: não bloqueia as outras
         return next();
       });
@@ -2692,9 +2858,16 @@
 
   function share(errEl) {
     if (!CFG) return;
-    var link = location.origin + location.pathname + '#u=' + encodeURIComponent(CFG.u) + '&t=' + encodeURIComponent(CFG.t);
+    var link = '', make = function (t) { link = location.origin + location.pathname + '#u=' + encodeURIComponent(CFG.u) + '&t=' + encodeURIComponent(t); };
+    if (st.serverV >= 9 && !share.t) {   // o outro aparelho leva um código próprio, não o deste
+      api('invite').then(function (r) { share.t = r.t; share(errEl); }, function (e) { errEl.textContent = errMsg(e); });
+      return;
+    }
+    var own = share.t; make(own || CFG.t); share.t = ''; errEl.textContent = '';
     var text = 'Abre este link no telemóvel para ligar a app das despesas da casa:';
-    if (navigator.share) navigator.share({ title: 'Despesas da casa', text: text, url: link }).catch(function () {});
+    if (navigator.share) navigator.share({ title: 'Despesas da casa', text: text, url: link }).catch(function (e) {
+      if (e && e.name === 'NotAllowedError') { share.t = own; errEl.textContent = 'O link está pronto: toca outra vez em «Partilhar acesso».'; }   // o servidor demorou e o telemóvel já não aceita abrir a partilha
+    });
     else if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(link).then(function () { toast('Link copiado ✓'); }, function () { errEl.textContent = link; });
     else errEl.textContent = link;
   }
