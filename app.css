@@ -385,3 +385,8 @@ textarea { resize: vertical; min-height: 96px; line-height: 1.4; }
 .side .ghost { width: 100%; margin-top: 10px; }
 .pairbox .btn-row { margin-top: 10px; }
 .improw .link, .pairbox > .link { width: auto; padding-left: 0; text-align: left; }
+.bcat { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); gap: 12px; align-items: center; padding: 12px 0; border-top: 1px solid var(--line); }
+.card-h + .bcat { border-top: 0; padding-top: 4px; }
+.bcat strong { overflow-wrap: anywhere; }
+.bcat select { min-height: 44px; background-position: calc(100% - 20px) 19px, calc(100% - 15px) 19px; }
+.bcat select.todo { border-color: var(--err); }

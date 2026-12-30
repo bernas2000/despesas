@@ -345,6 +345,17 @@
       return l.replace(/[A-Za-zÀ-ÿ]+/g, function (w) { return KEEP.test(plain(w)) ? w : w.replace(/./g, 'x'); }).replace(/\d/g, '9');
     }).join('\n');
   }
+  /** As folhas do ficheiro tal como estão, sem as interpretar (para importar despesas de um ficheiro exportado). */
+  function sheets(file) {
+    return file.arrayBuffer().then(function (buf) {
+      var u = new Uint8Array(buf);
+      if (u[0] === 0x50 && u[1] === 0x4b) return readXlsx(buf);
+      if (u[0] === 0xd0 && u[1] === 0xcf) throw new Error('Este é um Excel antigo (.xls). Abre-o e guarda como .xlsx.');
+      if (u[0] === 0x25 && u[1] === 0x50) throw new Error('Isto é um PDF. Preciso de um Excel (.xlsx) ou CSV.');
+      var t = decode(buf);
+      return [/<t(able|r)\b/i.test(t.slice(0, 5000)) ? readHtml(t) : readCsv(t)];
+    });
+  }
   function read(file) {
     return file.arrayBuffer().then(function (buf) {
       var u = new Uint8Array(buf), sig = String.fromCharCode(u[0], u[1], u[2], u[3]);
@@ -548,5 +559,5 @@
     return { rows: out, left: left };
   }
 
-  root.Extrato = { read: read, history: history, predict: predict, reconcile: reconcile, noteOf: noteOf, skip: skip, label: label, words: words, pretty: pretty, noteFor: function (t) { return NOTE + label(t); }, num: num, date: date };
+  root.Extrato = { read: read, grids: sheets, history: history, predict: predict, reconcile: reconcile, noteOf: noteOf, skip: skip, label: label, words: words, pretty: pretty, noteFor: function (t) { return NOTE + label(t); }, num: num, date: date };
 })(window);

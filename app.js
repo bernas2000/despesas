@@ -737,8 +737,14 @@
     if (!file || imp.busy) return;
     var me = imp;
     imp.busy = true; imp.bad = false; imp.mask = ''; imp.msg = 'A ler o extrato…'; drawImport();
-    Promise.all([js('fatura.js'), js('extrato.js')]).then(function () { return Extrato.read(file); }).then(function (r) {
-      if (imp !== me) return;
+    loadFolha().then(function () { return /\.pdf$/i.test(file.name || '') ? null : Extrato.grids(file).catch(function () { return null; }); }).then(function (g) {
+      if (g && Folha.looks(g)) {   // não é um extrato: é um ficheiro de despesas exportado
+        if (imp === me && sheetStack.length && sheetStack[sheetStack.length - 1].kind === 'import') { imp = null; sheetStack.pop(); sheetStack.push(bringSheet(file)); showSheet(); bringRead(file); }
+        return null;
+      }
+      return Extrato.read(file);
+    }).then(function (r) {
+      if (!r || imp !== me) return;
       imp.busy = false; imp.msg = ''; imp.res = r; imp.sec = 0; if (imp.acct) impBuild(); drawImport();
     }).catch(function (e) {
       if (imp !== me) return;
@@ -1040,19 +1046,212 @@
   function lastImport() {
     var l = lsGet(LASTIMP);
     if (!l || !l.list || st.serverV < 9 || Date.now() - l.at > 30 * 864e5) return null;
-    var used = {}, hit = [];
+    var used = {}, hit = [], usedT = {}, tr = [];
+    (l.tr || []).forEach(function (o) { for (var i = 0; i < st.tr.length; i++) { var t = st.tr[i]; if (!usedT[i] && ['d', 'f', 't', 'n'].every(function (k) { return (t[k] || '') === (o[k] || ''); }) && Math.abs(t.v - o.v) < 0.005) { usedT[i] = 1; tr.push(t); break; } } });
     l.list.forEach(function (o) { for (var i = 0; i < st.all.length; i++) { var e = st.all[i]; if (!used[i] && ['d', 'c', 's', 'p', 'h', 'x', 'n'].every(function (k) { return (e[k] || '') === (o[k] || ''); }) && Math.abs(e.v - o.v) < 0.005) { used[i] = 1; hit.push(e); break; } } });
-    return hit.length ? { l: l, hit: hit } : null;
+    return hit.length || tr.length ? { l: l, hit: hit, tr: tr } : null;
+  }
+  /** «Última importação: …» e o botão para a anular. */
+  function undoBits(u) {
+    var t = [];
+    if (u.hit.length) t.push(u.hit.length + (u.hit.length === 1 ? ' despesa · ' : ' despesas · ') + money(u.hit.reduce(function (a, e) { return a + e.v; }, 0)));
+    if (u.tr.length) t.push(u.tr.length + (u.tr.length === 1 ? ' transferência' : ' transferências'));
+    return [h('div', { class: 'hint', text: (u.l.file ? 'Última importação: ' : 'Último extrato: ') + t.join(' e ') }),
+      confirmBtn('Anular este lançamento', 'Toca outra vez para apagar ' + (u.hit.length + u.tr.length === 1 ? (u.hit.length ? 'a despesa' : 'a transferência') : u.hit.length && u.tr.length ? 'tudo' : 'as ' + (u.hit.length + u.tr.length)), undoImport, 'ghost block danger')];
   }
   function undoImport() {
     api('getAll').then(function (d) {
       applyData(d); var u = lastImport();
       if (!u) { toast('Já não há nada para anular.'); return; }
-      call('deleteExpenses', [u.hit.slice(0, 200).map(function (e) { return [e.r, orig(e)]; })], function (r) {
-        lsDel(LASTIMP); applyData(r.data);
-        toast('Importação anulada: ' + r.n + (r.n === 1 ? ' despesa apagada' : ' despesas apagadas') + (r.n < u.l.list.length ? '. As que mudaste entretanto ficaram.' : ''));
-      });
+      var n = 0, nt = 0;
+      (function next() {
+        var v = lastImport();
+        if (v && v.hit.length) { call('deleteExpenses', [v.hit.slice(0, 200).map(function (e) { return [e.r, orig(e)]; })], function (r) { n += r.n; applyData(r.data); if (r.n) next(); else end(); }); return; }
+        if (v && v.tr.length) { call('deleteTransfer', [v.tr[0].r, origT(v.tr[0])], function (r) { nt++; applyData(r.data); next(); }); return; }
+        end();
+      })();
+      function end() {
+        lsDel(LASTIMP); renderAll();
+        toast('Importação anulada: ' + n + (n === 1 ? ' despesa apagada' : ' despesas apagadas') + (nt ? ' e ' + nt + (nt === 1 ? ' transferência' : ' transferências') : '') + (n < u.l.list.length ? '. As que mudaste entretanto ficaram.' : ''));
+      }
     }, handleErr);
+  }
+
+  /* ====================== EXPORTAR E IMPORTAR (ficheiro Excel) ======================
+   * O mesmo ficheiro serve para guardar uma cópia, abrir no Excel ou passar as despesas para outra app (folha.js). */
+
+  var CATMAP = 'despesas.cats.v1', bri = null;   // CATMAP: categorias do ficheiro → categorias da casa, como ficaram da última vez
+  function loadFolha() { return Promise.all([js('fatura.js'), js('extrato.js'), js('folha.js')]); }
+  function keyOf(name) { return same(name, conf.p1) ? 'p1' : same(name, conf.p2) ? 'p2' : ''; }
+  function xOf(e) { return same(e.x, conf.splitP1) ? 'p1' : same(e.x, conf.splitP2) ? 'p2' : e.p && isPers(e.c) ? keyOf(e.p) : ''; }
+
+  function exportFile(btn) {
+    btn.disabled = true;
+    var old = navigator.onLine === false, fresh = old ? Promise.resolve() : api('getAll').then(applyData, function () { old = true; });
+    Promise.all([js('folha.js'), fresh]).then(function () {
+      var list = impKnown(), u = Folha.write(list.map(function (e) { var k = keyOf(e.p), x = xOf(e); return { d: e.d, c: e.c, s: e.s, v: e.v, p: k ? conf[k] : '', h: e.h, x: x ? conf[x] : '', n: e.n }; }),
+        st.tr.map(function (t) { return { d: t.d, from: t.f, to: t.t, v: t.v, n: t.n }; }));
+      var a = h('a', { href: URL.createObjectURL(new Blob([u], { type: Folha.MIME })), download: 'Despesas da casa ' + todayStr() + '.xlsx', hidden: true });
+      document.body.append(a); a.click(); a.remove(); setTimeout(function () { URL.revokeObjectURL(a.href); }, 10000);
+      toast('Exportado ✓  ' + list.length + (list.length === 1 ? ' despesa' : ' despesas') + (old ? ', com os dados guardados neste telemóvel (sem ligação).' : '. O ficheiro fica na pasta de downloads.'));
+    }).catch(function (e) { toast(errMsg(e), { err: true }); }).then(function () { btn.disabled = false; });
+  }
+  function fileCard() {
+    var c = h('div', { class: 'card stack', id: 'fileCard' }, cardHead('Exportar e importar', 'Um ficheiro Excel com as despesas e as transferências'));
+    c.append(h('button', { type: 'button', class: 'ghost block', text: 'Exportar despesas', onclick: function (ev) { exportFile(ev.currentTarget); } }),
+      h('button', { type: 'button', class: 'ghost block', text: 'Importar despesas…', onclick: function () { pushSheet(bringSheet()); } }));
+    var u = lastImport();
+    if (u && u.l.file) c.append(undoBits(u)[0], undoBits(u)[1]);
+    return c;
+  }
+
+  function bringSheet(file) {
+    bri = { file: file || null, R: null, who: {}, map: {}, also: {}, busy: false, saving: false, bad: false, msg: '', note: '' };
+    return { kind: 'bring', title: 'Importar despesas', render: function (body) { bri.body = body; drawBring(); } };
+  }
+  function bringRead(file) {
+    if (!file || bri.busy) return;
+    var me = bri;
+    bri.busy = true; bri.bad = false; bri.msg = 'A ler o ficheiro…'; drawBring();
+    loadFolha().then(function () { return Extrato.grids(file); }).then(function (g) {
+      if (bri !== me) return;
+      var R = Folha.read(g, [conf.joint]), P = Folha.plain, first = function (t) { return P(t).split(' ')[0]; };
+      R.people.forEach(function (p) { ['p1', 'p2'].forEach(function (k) { if (!bri.who[p.k] && (P(conf[k]) === p.k || first(conf[k]) === first(p.name)) && Object.keys(bri.who).every(function (x) { return bri.who[x] !== k; })) bri.who[p.k] = k; }); });
+      R.ask = R.people.filter(function (p) { return !bri.who[p.k]; })[0] || null;
+      if (R.ask && R.people.length === 2) R.people.forEach(function (p) { if (p !== R.ask && bri.who[p.k]) bri.who[R.ask.k] = bri.who[p.k] === 'p1' ? 'p2' : 'p1'; });
+      bri.busy = false; bri.msg = ''; bri.R = R; drawBring();
+    }).catch(function (e) { if (bri !== me) return; bri.busy = false; bri.bad = true; bri.msg = errMsg(e); drawBring(); });
+  }
+  /** A categoria da casa para uma categoria do ficheiro: a mesma, a que escolheram da última vez ou uma com a primeira palavra igual. */
+  function bringCat(name) {
+    if (name in bri.map) return bri.map[name];
+    var P = Folha.plain, k = P(name), all = personalOn() ? conf.cats.concat(conf.pcats) : conf.cats, mem = lsGet(CATMAP) || {}, find = function (f) { return all.filter(f)[0] || ''; };
+    var head = k.split(/[^a-z0-9]+/).filter(function (w) { return w.length > 3; })[0];
+    return find(function (c) { return P(c) === k; }) || (all.indexOf(mem[k]) >= 0 ? mem[k] : '') || (head ? find(function (c) { return P(c).split(/[^a-z0-9]+/).indexOf(head) >= 0; }) : '');
+  }
+  /** Compara o ficheiro com o que está na app agora. */
+  function bringCalc() {
+    var R = bri.R, ready = R.people.every(function (p) { return bri.who[p.k]; }), who = function (k) { return k ? bri.who[k] || '?' : ''; };
+    var known = impKnown().map(function (e) { return { d: e.d, v: e.v, s: e.s, p: keyOf(e.p), e: e }; });
+    var rows = R.rows.map(function (r) { return { d: r.d, v: r.v, s: r.s, p: who(r.p) }; }), M = Folha.match(rows, known);
+    var items = R.rows.map(function (r, i) {
+      var c = bringCat(r.c), it = { r: r, i: i, st: M[i].st, e: M[i].e && M[i].e.e, c: c, p: who(r.p), x: who(r.x) };
+      it.lost = it.st !== 'same' && !!c && isPers(c) && conf.cats.indexOf(c) < 0 && !it.p;   // o servidor não aceita um gasto pessoal sem quem pagou
+      it.on = !it.lost && (it.st === 'new' || (it.st === 'like' && !!bri.also[i])); return it;
+    });
+    var free = st.tr.slice(), moves = R.moves.filter(function (m) { for (var i = 0; i < free.length; i++) if (free[i].d === m.d && Math.abs(free[i].v - m.v) < 0.005 && keyOf(free[i].f) === who(m.from)) { free.splice(i, 1); return false; } return true; });
+    var pick = items.filter(function (it) { return it.on; });
+    return { ready: ready, items: items, pick: pick, moves: moves, todo: pick.filter(function (it) { return !it.c; }).length, of: function (s) { return items.filter(function (it) { return it.st === s; }); } };
+  }
+  function bringPayload(it) {
+    var P = Folha.plain, room = conf.rooms.filter(function (x) { return P(x) === P(it.r.h); })[0] || '', pers = isPers(it.c) && conf.cats.indexOf(it.c) < 0, x = it.x || (pers ? it.p : '');
+    return { date: it.r.d, value: it.r.v, desc: it.r.s.slice(0, 200).trim(), category: it.c, payer: it.p ? conf[it.p] : '', split: x ? (x === 'p1' ? conf.splitP1 : conf.splitP2) : '', room: pers ? '' : room,
+      notes: [it.r.h && !room ? it.r.h : '', it.r.n].filter(Boolean).join(': ').slice(0, 1000).trim() };
+  }
+
+  function drawBring() {
+    var body = bri.body;
+    if (!body || !body.isConnected) return;
+    body.textContent = '';
+    if (!bri.R) {
+      var fi = h('input', { type: 'file', id: 'bringFile', hidden: true, accept: '.xlsx,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv', 'aria-label': 'Ficheiro das despesas' });
+      fi.addEventListener('change', function () { bringRead(fi.files && fi.files[0]); });
+      body.append(h('div', { class: 'card stack' },
+        h('div', { class: 'muted', text: 'Escolhe um ficheiro exportado (Excel ou CSV), com uma linha por despesa. Vês o que lá está antes de guardar.' }),
+        h('button', { type: 'button', class: 'primary', disabled: bri.busy, text: bri.busy ? 'A ler…' : 'Escolher ficheiro', onclick: function () { fi.click(); } }), fi,
+        bri.msg ? h('div', { class: bri.bad ? 'err-inline' : 'hint', role: bri.bad ? 'alert' : 'status', text: bri.msg }) : null));
+      return;
+    }
+    var R = bri.R, B = bringCalc(), like = B.of('like').filter(function (it) { return !it.lost; }), dup = B.of('same').length, lost = B.items.filter(function (it) { return it.lost; }).length;
+    var ds = R.rows.concat(R.moves).map(function (r) { return r.d; }).sort(), plur = function (n, a, b) { return n + ' ' + (n === 1 ? a : b); };
+    var stat = function (k, t, cls) { return h('div', { class: 'stat' + (cls && k ? ' ' + cls : '') }, h('b', { text: String(k) }), h('span', { text: t })); };
+    var top = h('div', { class: 'card stack' }, h('div', null, h('strong', { text: plur(R.rows.length, 'despesa', 'despesas') + ' · ' + money(R.rows.reduce(function (a, r) { return a + r.v; }, 0)) }),
+      h('div', { class: 'card-sub', text: fmtDate(ds[0]) + ' a ' + fmtDate(ds[ds.length - 1]) })));
+    if (B.ready) top.append(h('div', { class: 'stats' }, stat(dup, 'já na app'), stat(like.length, 'parecidas', 'warn'), stat(B.of('new').length - B.items.filter(function (it) { return it.st === 'new' && it.lost; }).length, 'novas'), stat(B.moves.length, B.moves.length === 1 ? 'transferência' : 'transferências')));
+    if (R.ask) {
+      var n = ++uid, cur = bri.who[R.ask.k], seg = segCtl('bw' + n, [conf.p1, conf.p2], cur ? conf[cur] : '', function (v) {
+        var k = keyOf(v); R.people.forEach(function (p) { bri.who[p.k] = p === R.ask ? k : k === 'p1' ? 'p2' : 'p1'; }); drawBring();
+      });
+      top.append(h('div', null, h('div', { class: 'lbl', style: 'margin-top:0', text: 'Quem é ' + R.ask.name + '?' }), seg.el));
+    }
+    if (bri.note) body.append(h('div', { class: 'banner', role: 'status', text: bri.note }));
+    body.append(top);
+
+    if (B.ready && like.length) {
+      var lc = h('div', { class: 'card', id: 'bringLike' }, cardHead('Serão as mesmas? · ' + like.length, 'Parecem-se com outras que já estão na app. Ficam de fora, a não ser que as juntes.'));
+      like.forEach(function (it) {
+        var on = !!bri.also[it.i];
+        lc.append(h('div', { class: 'pairbox' }, h('div', { class: 'sides' }, sideBox('No ficheiro', it.r.v, it.r.d, it.r.s, (it.r.c ? it.r.c + ' · ' : '') + (it.p ? conf[it.p] : conf.joint)), sideExp('Na app', it.e)),
+          h('button', { type: 'button', class: 'link', 'aria-pressed': String(on), text: on ? '✓ Vai ser importada. Tirar' : 'São duas despesas diferentes: importar', onclick: function () { bri.also[it.i] = !on; drawBring(); } })));
+      });
+      body.append(lc);
+    }
+
+    var names = []; B.pick.forEach(function (it) { if (names.indexOf(it.r.c) < 0) names.push(it.r.c); });
+    if (B.ready && names.length) {
+      var cc = h('div', { class: 'card', id: 'bringCats' }, cardHead('Categorias', 'Do lado esquerdo a do ficheiro; escolhe a da app.'));
+      names.forEach(function (name) {
+        var q = B.pick.filter(function (it) { return it.r.c === name; }), sel = selectCtl('bc' + (++uid), personalOn() ? conf.cats.concat(conf.pcats) : conf.cats, 'Escolhe a categoria…', bringCat(name));
+        sel.setAttribute('aria-label', 'Categoria da app para ' + (name || 'as que não têm categoria')); if (!sel.value) sel.className = 'todo';
+        sel.addEventListener('change', function () { bri.map[name] = sel.value; if (name && sel.value) { var m = lsGet(CATMAP) || {}; m[Folha.plain(name)] = sel.value; lsSet(CATMAP, m); } drawBring(); });
+        cc.append(h('div', { class: 'bcat' }, h('div', null, h('strong', { text: name || 'Sem categoria' }), h('div', { class: 'xs', text: plur(q.length, 'despesa', 'despesas') + ' · ' + money(q.reduce(function (a, it) { return a + it.r.v; }, 0)) })), sel));
+      });
+      body.append(cc);
+    }
+
+    var out = [];
+    if (R.bad) out.push(plur(R.bad, 'linha sem data ou valor fica', 'linhas sem data ou valor ficam') + ' de fora.');
+    if (lost) out.push(plur(lost, 'gasto pessoal sem quem pagou fica', 'gastos pessoais sem quem pagou ficam') + ' de fora.');
+    var N = B.pick.length, T = B.moves.length, any = N || T;
+    if (any) out.push('Passam a aparecer nos dois telemóveis. Não é enviado aviso.');
+    body.append(h('div', { class: 'impfoot' }, bri.bad ? h('div', { class: 'err-inline', role: 'alert', text: bri.msg }) : null, out.length ? h('div', { class: 'hint', text: out.join(' ') }) : null,
+      h('button', { type: 'button', class: 'primary', id: 'bringSave', disabled: bri.saving || !B.ready || !any || B.todo > 0, onclick: bringSave,
+        text: bri.saving ? 'A guardar…' : !B.ready ? 'Falta dizer quem é ' + R.ask.name : !any ? 'Nada de novo para importar' : B.todo ? 'Falta escolher categorias' : N ? 'Importar ' + plur(N, 'despesa', 'despesas') + ' · ' + money(B.pick.reduce(function (a, it) { return a + it.r.v; }, 0)) : 'Importar ' + plur(T, 'transferência', 'transferências') })));
+  }
+
+  function bringSave() {
+    if (bri.saving) return;
+    if (navigator.onLine === false) { toast('Para importar é preciso internet.', { err: true }); return; }
+    var me = bri, before = bringCalc(), done = [], doneT = [];
+    me.saving = true; me.bad = false; me.note = ''; busy = true; drawBring();
+    function auth(e) { if (e && e.code === 'AUTH') { busy = false; me.saving = false; keep(); closeAllSheets(); showSetup('Este aparelho foi desligado. Entra outra vez.'); return true; } return false; }
+    function keep() { if (done.length || doneT.length) lsSet(LASTIMP, { at: Date.now(), file: true, list: done, tr: doneT }); }
+    function end(e) {
+      busy = false; me.saving = false; keep(); renderAll();
+      if (bri !== me) return;
+      me.bad = !!e; me.msg = e ? errMsg(e) : '';
+      if (done.length || doneT.length) toast('Importado ✓  ' + [done.length ? done.length + (done.length === 1 ? ' despesa' : ' despesas') : '', doneT.length ? doneT.length + (doneT.length === 1 ? ' transferência' : ' transferências') : ''].filter(Boolean).join(' e '));
+      if (!e) { closeSheet(); return; }
+      drawBring();
+    }
+    var row = function (p) { return { d: p.date, c: p.category, s: p.desc, v: p.value, p: p.payer, h: p.room, x: p.split, n: p.notes }; };
+    // Antes de gravar vai ver o que está na folha neste instante: a outra pessoa pode ter lançado alguma entretanto.
+    api('getAll').then(function (d) {
+      applyData(d);
+      var B = bringCalc(), todo = B.pick.slice(), moves = B.moves.slice();
+      if (B.pick.length !== before.pick.length || B.moves.length !== before.moves.length) { busy = false; me.saving = false; me.note = 'Os dados da app mudaram entretanto. Ainda não guardei nada: confirma e carrega outra vez.'; drawBring(); $('#sheet .panel').scrollTop = 0; return; }
+      function lost(e, check) {   // a rede caiu a meio: o pedido pode ter chegado. Vê o que lá está antes de deixar repetir
+        if (auth(e)) return;
+        if (!(e && e.net)) { end(e); return; }
+        api('getAll').then(function (d2) { applyData(d2); check(); end(new Error('A ligação falhou a meio. O que chegou à folha já não aparece aqui: podes carregar outra vez.')); },
+          function () { me.R = null; end(new Error('Sem ligação, e não consegui confirmar o que ficou guardado. Quando houver internet escolhe outra vez o ficheiro: o que já entrou aparece como «já na app».')); });
+      }
+      (function next() {
+        var part = todo.slice(0, 40);
+        if (part.length) {
+          var pay = part.map(bringPayload), cnt = function (p) { return st.all.filter(function (e) { return qSame(e, { date: p.date, category: p.category, desc: p.desc, value: p.value, payer: p.payer }); }).length; }, was = pay.map(cnt);
+          ownUntil = Date.now() + 20000;
+          api('addExpenses', [pay, true, '']).then(function (r) { done = done.concat(pay.map(row)); todo = todo.slice(40); applyData(r.data); next(); },
+            function (e) { lost(e, function () { if (pay.every(function (p, i) { return cnt(p) > was[i]; })) done = done.concat(pay.map(row)); }); });
+          return;
+        }
+        var m = moves.shift();
+        if (!m) { end(); return; }
+        var fr = me.who[m.from], T = { d: m.d, f: conf[fr], t: otherOf(conf[fr]), v: m.v, n: (m.n || 'Acerto de contas').slice(0, 200) };
+        ownUntil = Date.now() + 20000;
+        api('addTransfer', [{ all: true, date: T.d, from: T.f, to: T.t, value: T.v, note: T.n }]).then(function (r) { doneT.push(T); if (r.data) applyData(r.data); next(); }, function (e) { lost(e, function () {}); });
+      })();
+    }, function (e) { if (!auth(e)) end(e); });
   }
 
   /** Formulário de despesa, usado para adicionar e para editar. Com gastos pessoais ligados, tem o modo Casa / Pessoal. */
@@ -1346,8 +1545,7 @@
     c.append(cardHead(ext ? 'Fechar o mês' : 'Gastos pessoais do mês', easy() ? '' : ext ? 'Compara com o extrato do banco: vê o que falta e o que está repetido.' : 'Lança tudo de uma vez, só por categoria.'));
     if (ext) c.append(h('button', { type: 'button', class: 'ghost block', text: 'Conferir com o extrato do banco', onclick: function () { openImport(); } }));
     var u = ext && lastImport();
-    if (u) c.append(h('div', { class: 'hint', text: 'Último extrato: ' + u.hit.length + (u.hit.length === 1 ? ' despesa · ' : ' despesas · ') + money(u.hit.reduce(function (a, e) { return a + e.v; }, 0)) }),
-      confirmBtn('Anular este lançamento', 'Toca outra vez para apagar ' + (u.hit.length === 1 ? 'a despesa' : 'as ' + u.hit.length), undoImport, 'ghost block danger'));
+    if (u) c.append(undoBits(u)[0], undoBits(u)[1]);
     if (pers) c.append(h('button', { type: 'button', class: 'ghost block', text: ext ? 'Escrever gastos pessoais por categoria' : 'Lançar o mês de uma vez', onclick: function () { openBatch(); } }));
   }
 
@@ -2842,6 +3040,8 @@
         h('button', { type: 'button', class: 'ghost', text: 'Escolher foto…', onclick: function () { file.click(); } }),
         lsGet(BGKEY) ? h('button', { type: 'button', class: 'ghost', text: 'Tirar foto', onclick: function () { lsDel(BGKEY); applyBg(); renderSet(); } }) : null),
       file));
+
+    if (conf && st.loaded && st.serverV >= 5) root.append(fileCard());
 
     /* servidor */
     var srv = h('div', { class: 'card stack' }, cardHead('Servidor', st.legacy ? 'Versão antiga' : 'Versão ' + (st.serverV || '—')));
