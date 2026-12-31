@@ -1281,7 +1281,7 @@
     var gPayQ = h('div', { hidden: true }, h('div', { class: 'lbl', text: 'Quem pagou' }), payerQ.el, phint);
     var ez = easy();
     var scanInfo = null, scanBtn = null, scanIn = null, scanBox = null, scanWrap = null;
-    if (o.scan && ez && scanSupported()) {   // no modo fácil não há botão, mas um talão partilhado por outra app lê-se na mesma
+    if (o.scan && (ez || o.scan === 'box') && scanSupported()) {   // sem botões: só o sítio onde se vê o talão a ser lido
       scanBox = h('div', { class: 'scanbox', role: 'status', hidden: true });
       scanWrap = h('div', null, scanBox);
     } else if (o.scan && scanSupported()) {
@@ -1399,7 +1399,43 @@
     if (o.suggest) desc.addEventListener('change', function () { applySuggest(desc.value.trim().toLowerCase()); });
 
     /* Ler talão: a foto só passa pela memória do telemóvel; fica apenas o que a pessoa confirmar. */
+    var art = null, artUrl = '', beat = 0;
+    /** Enquanto lê: o talão à vista, com a linha a passar, e por baixo o que está a acontecer. */
+    function startArt(file) {
+      stopArt();
+      artUrl = /^image\//.test(file.type) ? URL.createObjectURL(file) : '';
+      var img = artUrl ? h('img', { src: artUrl, alt: '', onerror: function () { img.remove(); } }) : null;
+      art = { m: h('p', { class: 'rmsg' }), b: h('div', { class: 'bar', hidden: true }, h('i')) };
+      scanBox.hidden = false; scanBox.className = 'scanbox reading'; scanBox.textContent = '';
+      scanBox.append(h('div', { class: 'rcpt' }, h('span', { class: 'rlines' }), img, h('i')), art.m, art.b);
+      submit.disabled = true; submit.textContent = 'A ler o talão…';
+    }
+    function stopArt() {
+      art = null;
+      if (artUrl) { URL.revokeObjectURL(artUrl); artUrl = ''; }
+      if (submit.textContent === 'A ler o talão…') { submit.disabled = false; submit.textContent = o.submitLabel; }
+    }
+    /** Botão para escolher o ficheiro do talão à mão, com tudo o que o telemóvel tiver: galeria e ficheiros. */
+    function pickBtn(label, cls) {
+      var inp = h('input', { type: 'file', accept: 'image/*,application/pdf', hidden: true, 'aria-label': 'Imagem ou PDF do talão' });
+      inp.addEventListener('change', function () { var f = inp.files && inp.files[0]; if (f) runScan(f); });
+      return h('div', { class: 'rpick' }, h('button', { type: 'button', class: cls || 'ghost block', text: label, onclick: function () { inp.click(); } }), inp);
+    }
+    /** O telemóvel abriu a app pelo «Partilhar», mas o ficheiro não veio. */
+    function noFile(why) {
+      if (!scanBox) return;
+      var v = (/Chrome\/(\d+)/.exec(navigator.userAgent) || [])[1];
+      setScan(why === 'erro' ? 'Não consegui abrir o ficheiro partilhado.' : 'O Chrome abriu a Despesas, mas não entregou o talão.', 'warn');
+      scanBox.append(h('p', { class: 'rwhy', text: (why === 'erro' ? '' : 'Costuma ser uma falha de certas versões do Chrome' + (v ? ' (tens a ' + v + ')' : '') + '. ') + 'Guarda o talão no telemóvel e escolhe-o aqui.' }), pickBtn('Escolher o talão', 'primary'));
+    }
     function setScan(msg, cls, pct) {
+      beat = Date.now();
+      if (art && !cls) {
+        art.m.textContent = msg; art.b.hidden = pct == null;
+        if (pct != null) art.b.firstChild.style.width = Math.round(pct * 100) + '%';
+        return;
+      }
+      stopArt();
       scanBox.hidden = false; scanBox.className = 'scanbox' + (cls ? ' ' + cls : ''); scanBox.textContent = '';
       scanBox.append(h('div', { text: msg }));
       if (pct != null) scanBox.append(h('div', { class: 'bar' }, h('i', { style: 'width:' + Math.round(pct * 100) + '%' })));
@@ -1414,12 +1450,20 @@
     function runScan(file) {
       if (!file || !scanBox) return;
       if (scanBtn) scanBtn.disabled = true;
-      setScan('A preparar o leitor…');
+      startArt(file); setScan('A preparar o leitor…');
+      var mine = art, watch = setInterval(function () {   // se parar a meio, diz; não fica a rodar para sempre
+        if (art !== mine) { clearInterval(watch); return; }
+        if (Date.now() - beat > 90000 && document.visibilityState === 'visible') { clearInterval(watch); failed('A leitura parou a meio.'); }
+      }, 5000);
+      function failed(msg) {
+        setScan(msg, 'err');
+        scanBox.append(h('button', { type: 'button', class: 'ghost block', text: 'Tentar outra vez', onclick: function () { runScan(file); } }), pickBtn('Escolher outra imagem'), h('p', { class: 'rwhy', text: 'Ou preenche à mão, aqui em baixo.' }));
+      }
       try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch (e) {}   // pede ao telemóvel para não apagar o leitor guardado
       loadScan()
         .then(function () { return Talao.text(file, function (m) { setScan(m); }, function (p) { setScan('A descarregar o leitor (só da primeira vez): ' + Math.round(p * 100) + ' %', '', p); }); })
-        .then(function (res) { applyScan(Fatura.parse(res.text, { known: factMem() }), res.text); })
-        .catch(function (e) { setScan((e && e.message) || 'Não consegui ler o talão.', 'err'); })
+        .then(function (res) { if (art !== mine) return; stopArt(); applyScan(Fatura.parse(res.text, { known: factMem() }), res.text); })
+        .catch(function (e) { if (art === mine) failed(e && e.message && !(e instanceof DOMException) ? e.message : 'Não consegui abrir esta imagem.'); })
         .then(function () { if (scanBtn) { scanBtn.disabled = false; scanIn.value = ''; } });
     }
     /* Voz: preenche o que percebeu; o que não foi dito fica como estava por omissão. */
@@ -1461,6 +1505,10 @@
         if (guessed) { cat.value = guessed; syncChips(); }
       }
       scanInfo = { nif: r.nif, store: r.store };
+      [[value, r.total != null], [desc, d], [ez ? null : cat, cat.value], [date, r.date]].forEach(function (x) {   // acende por um momento o que ficou preenchido
+        if (!x[1] || !x[0]) return;
+        x[0].classList.remove('got'); void x[0].offsetWidth; x[0].classList.add('got');
+      });
       setScan('Li o talão: ' + (got.join(' · ') || 'quase nada') + '. Confirma tudo antes de guardar.' + (miss.length ? ' Não encontrei ' + miss.join(', ') + '.' : '')
         + (fit && fit.cut ? ' As notas foram encurtadas' + (st.serverV < 7 ? ' (o servidor ainda só guarda 200 letras: atualiza o código da folha para a versão 7).' : '.') : '')
         + (r.remembered ? ' Loja conhecida: categoria preenchida.' : (guessed ? ' Categoria sugerida: ' + guessed + ' (confirma).' : '')));
@@ -1498,6 +1546,7 @@
     return {
       el: form,
       scan: scanBox ? runScan : null,
+      noFile: noFile,
       setBusy: function (b) { busy = b; submit.disabled = b; submit.textContent = b ? 'A guardar…' : o.submitLabel; },
       reset: function () { qTouched = false; scanInfo = null; if (scanBox) scanBox.hidden = true; fill({}); more.open = false; if (hasKeyboard()) value.focus(); },
       fill: fill
@@ -1541,15 +1590,30 @@
   }
 
   /** O que chega pelo «Partilhar» do telemóvel: um talão abre uma despesa nova já preenchida; um extrato ou um ficheiro de despesas segue para a conferência. */
+  function when(ok, fn) { (function wait(n) { if (ok()) fn(); else if (n) setTimeout(function () { wait(n - 1); }, 300); })(200); }
   function openShared(f) {
-    function when(ok, fn) { (function wait(n) { if (ok()) fn(); else if (n) setTimeout(function () { wait(n - 1); }, 300); })(100); }
+    if (/^image\//.test(f.type)) { openReceipt(f); return; }
+    toast('A abrir o ficheiro…');
     loadScan().then(function () { return Talao.kind(f); }).then(function (k) { return k === 'imagem' ? 'talao' : k === 'pdf' ? Talao.sort(f) : 'extrato'; }).then(function (w) {
-      if (w === 'talao') when(function () { return conf && addForm; }, function () {
-        if (!addForm.scan) { toast('Este telemóvel não consegue ler talões.', { err: true }); return; }
-        showTab('add'); window.scrollTo(0, 0); addForm.scan(f);
-      });
-      else when(function () { return st.loaded; }, function () { if (st.serverV >= 5) openImport(f); });
+      if (w === 'talao') openReceipt(f);
+      else when(function () { return st.loaded; }, function () { if (st.serverV >= 5) openImport(f); else toast('Para conferir extratos é preciso atualizar o servidor.', { err: true }); });
     }).catch(function (e) { toast(errMsg(e), { err: true }); });
+  }
+
+  /** Um talão partilhado: a folha «Nova despesa» abre logo, com o talão a ser lido, e fecha-se ao guardar. Sem `f`, explica porque é que não veio. */
+  function openReceipt(f, why) {
+    var form = null, me = { kind: 'receipt', title: 'Nova despesa', render: function (body) {
+      if (conf && !form) {
+        form = expenseForm({}, { submitLabel: 'Guardar despesa', suggest: true, scan: 'box', onSubmit: function (p) { sendNew(form, p, function () { closeSheet(); }); } });
+        if (!form.scan) toast('Este telemóvel não consegue ler talões.', { err: true });
+        else if (f) form.scan(f);
+        else form.noFile(why);
+      }
+      if (form) { body.append(form.el); return; }
+      body.append(placeholder(st.loadErr || 'A ligar à folha das despesas…'));
+      when(function () { return conf; }, function () { if (sheetStack[sheetStack.length - 1] === me) showSheet(true); });
+    } };
+    pushSheet(me);
   }
 
   /** Fim do mês: escrever os gastos pessoais por categoria ou anexar o extrato do banco. */
@@ -1579,18 +1643,20 @@
     last.forEach(function (e) { c.append(expRow(e)); });
   }
 
-  function submitNew(p) {
-    if (navigator.onLine === false) { qPush(p, false); addForm.reset(); return; }   // sem rede: nem tenta
-    addForm.setBusy(true);
+  function submitNew(p) { sendNew(addForm, p, function () { addForm.reset(); }); }
+  /** Guarda uma despesa nova. `done` limpa o formulário ou fecha a folha, conforme de onde veio. */
+  function sendNew(form, p, done) {
+    if (navigator.onLine === false) { qPush(p, false); done(); return; }   // sem rede: nem tenta
+    form.setBusy(true);
     call('addExpense', [Object.assign({}, p, { all: true, by: ui.me || '' })], function (r) {
-      addForm.setBusy(false);
+      form.setBusy(false);
       if (r.data) applyData(r.data);
-      addForm.reset();
+      done();
       var added = r.data ? st.all.filter(function (e) { return e.r === r.row; })[0] : null;
       toast('Guardado ✓  ' + r.summary, added ? { action: { label: 'Desfazer', fn: function () { undoAdd(added); } } } : null);
     }, function (e) {
-      addForm.setBusy(false);
-      if (e && e.net) { qPush(p, true); addForm.reset(); return; }   // a rede falhou a meio: guarda aqui e tenta mais tarde
+      form.setBusy(false);
+      if (e && e.net) { qPush(p, true); done(); return; }   // a rede falhou a meio: guarda aqui e tenta mais tarde
       handleErr(e);
     });
   }
@@ -3188,14 +3254,16 @@
     else renderAll();
     refresh().then(function () { qFlush(); });
     // Ficheiro partilhado por outra app (talão, extrato do banco): o service worker deixou-o guardado; lê-se e apaga-se logo.
-    if (/[?&](partilha|extrato)=1/.test(location.search) && window.caches) {
+    var came = /[?&](?:partilha|extrato)=(\w+)/.exec(location.search);
+    if (came && came[1] !== '1') { history.replaceState(null, '', location.pathname); openReceipt(null, came[1]); }
+    else if (came && window.caches) {
       history.replaceState(null, '', location.pathname);
       caches.open('despesas-partilha').then(function (c) {
         return c.match('partilhado').then(function (r) { return r ? r.blob().then(function (b) { return new File([b], decodeURIComponent(r.headers.get('x-nome') || 'ficheiro'), { type: b.type }); }) : null; });
       }).then(function (f) {
         caches.delete('despesas-partilha');
-        if (f) openShared(f);
-      }).catch(function () {});
+        if (f) openShared(f); else openReceipt(null, 'vazio');
+      }).catch(function () { openReceipt(null, 'erro'); });
     } else if (window.caches) caches.delete('despesas-partilha');
   } else {
     if (window.caches) caches.delete('despesas-partilha');   // sem sessão não há onde o pôr: não fica cá nada

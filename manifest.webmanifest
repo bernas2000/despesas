@@ -39,6 +39,7 @@
           "name": "ficheiro",
           "accept": [
             "image/*",
+            "application/octet-stream",
             ".jpg",
             ".jpeg",
             ".png",
