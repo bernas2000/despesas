@@ -104,6 +104,14 @@
       var y = +(m[3] || m[4]), mo = +(m[2] || m[5]), d = +(m[1] || m[6]), dt = new Date(y, mo - 1, d);
       if (dt.getFullYear() === y && dt.getMonth() === mo - 1 && dt.getDate() === d && dt >= lo && dt <= hi) return y + '-' + ('0' + mo).slice(-2) + '-' + ('0' + d).slice(-2);
     }
+    // «30.12.26 18:42»: ano só com dois algarismos, ao lado da hora ou da palavra «data»
+    var ls = text.split('\n');
+    for (var i = 0; i < ls.length; i++) {
+      m = /(?:^|[^\d.\/-])(\d{1,2})([-\/.])(\d{1,2})\2(\d{2})(?![\d.\/-])/.exec(ls[i]);
+      if (!m || !(/\b\d{1,2}[:h]\d{2}\b/.test(ls[i]) || /\bdata\b/i.test(ls[i]))) continue;
+      dt = new Date(2000 + +m[4], +m[3] - 1, +m[1]);
+      if (dt.getMonth() === +m[3] - 1 && dt.getDate() === +m[1] && dt >= lo && dt <= hi) return dt.getFullYear() + '-' + ('0' + m[3]).slice(-2) + '-' + ('0' + m[1]).slice(-2);
+    }
     return null;
   }
 
@@ -199,6 +207,8 @@
   var NOT_ITEM = /bonif|desconto|fidelidade|poupan|cart[aã]o|\biva\b|n[uú]mero|troco|dinheiro|multibanco|mbway|visa|mastercard|pagamento|\bsaldo\b|obrigad|certificado|processado|original|cliente|contribuinte|morada|atcud|^total|sub\s*-?\s*total|a pagar|taxa|incid[eê]ncia|tribut|imposto|\bbase\b|volta|troca|devolu|dev[eé]m|registadora|vendedor|transa[cç][aã]o|www\.|\.com|\.pt\b/i;
   var QTY = /^\s*=?\s*(\d+)\s*[x×*]\s*(?:\d+[.,]\d{2})?\s*(.*)$/i;
 
+  var WEIGHT = /^\W*\d+[.,]\d{1,3}\s*(kg|gr?|lt?)\s*[x×*]/i;
+
   function cleanName(line) {
     var s = line.replace(/[，、]/g, ',');
     s = s.replace(/[\/_]\s*\w*\d{4,}\w*/g, ' ');
@@ -222,7 +232,7 @@
     // zona dos artigos: depois do cabeçalho «Artigo(s)/Descrição» (ou da linha da data), até ao «Total»
     var start = -1, end = lines.length, i;
     for (i = 0; i < lines.length; i++) if (/^\W*(artigos?|descri[cç][aã]o|designa[cç][aã]o)\b/i.test(lines[i]) || (/descri[cç][aã]o|designa[cç][aã]o/i.test(lines[i]) && /\b(qtd|qt|quant\w*|valor|pre[cç]o|iva)\b/i.test(lines[i]))) { start = i; break; }
-    if (start < 0) for (i = 0; i < lines.length; i++) if (/\d{1,2}[-\/.]\d{1,2}[-\/.]\d{4}|\d{4}-\d{2}-\d{2}/.test(lines[i])) { start = i; break; }
+    if (start < 0) for (i = 0; i < lines.length; i++) if (/\d{1,2}[-\/.]\d{1,2}[-\/.]\d{4}|\d{4}-\d{2}-\d{2}/.test(lines[i])) { start = i; break; } else if (/^\W*(sub\s*-?\s*)?total\b|a pagar/i.test(lines[i])) break;   // a data pode vir no fim: aí não marca o início
     for (i = start + 1; i < lines.length; i++) if (/^\W*(sub\s*-?\s*)?total\b|a pagar/i.test(lines[i])) { end = i; break; }
     var zone = lines.slice(start + 1, end), items = [], pending = null;
 
@@ -232,7 +242,13 @@
     for (i = 0; i < zone.length; i++) {
       var l = zone[i];
       if (!l || NOT_ITEM.test(l)) { continue; }
+      var am = amountsIn(l);
+      if (WEIGHT.test(l)) {                          // «0,925 kg x 1,24 EUR/kg»: pormenor do artigo de cima (ou o preço dele, se ele não o trazia)
+        if (pending && am.length > 1) { items.push({ name: pending, price: am[am.length - 1], qty: 1 }); pending = null; }
+        continue;
+      }
       var q = QTY.exec(l);
+      if (q && pending && am.length > 1) { items.push({ name: pending, price: am[am.length - 1], qty: Number(q[1]) }); pending = null; continue; }
       if (q && items.length) {                       // «4× 3,99 resto do nome» → quantidade do artigo anterior
         var prev = items[items.length - 1]; prev.qty = Number(q[1]);
         var extra = cleanName(q[2] || '');
@@ -248,7 +264,7 @@
         // sem preço: ou é o nome do artigo da linha seguinte (só código + preço), ou continua o anterior
         var nx = zone[i + 1] || '';
         var nxPriceOnly = hasPrice(nx) && !QTY.test(nx) && !NOT_ITEM.test(nx) && letters(cleanName(nx)) < 3;
-        if (nxPriceOnly) pending = name;
+        if (nxPriceOnly || ((QTY.test(nx) || WEIGHT.test(nx)) && amountsIn(nx).length > 1)) pending = name;
         else if (items.length && !pending) items[items.length - 1].name += ' ' + name;
         else pending = name;
       }
@@ -262,7 +278,8 @@
   function parse(text, opt) {
     opt = opt || {};
     var today = opt.today || new Date();
-    var lines = String(text || '').split('\n').map(function (l) { return l.trim(); }).filter(Boolean);
+    // «1, 79» e «77 , 44»: o leitor às vezes separa os cêntimos
+    var lines = String(text || '').split('\n').map(function (l) { return l.trim().replace(/(\d)\s?[,，]\s?(\d{2})(?![\d,.])/g, '$1,$2'); }).filter(Boolean);
     var nif = findNif(lines), memo = nif && opt.known ? opt.known[nif] : null;
     var items = findItems(lines);
     var store = (memo && memo.s) || findStore(lines);

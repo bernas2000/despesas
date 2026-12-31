@@ -42,6 +42,9 @@
     });
   }
 
+  /** Um ficheiro do leitor. Quem o tiver guardado de outra maneira diz onde em `OcrPart(nome, contar)`. */
+  function part(name, tick) { return root.OcrPart ? root.OcrPart(name, tick) : getBuf(BASE + name, tick); }
+
   var TOTAL = 11210254 + 4748769 + 8066518 + 2617;
 
   function ready(onProgress) {
@@ -52,10 +55,10 @@
     S.loading = loadScript(BASE + 'ort.wasm.min.js').then(function () {
       var ort = root.ort; S.ort = ort;
       return Promise.all([
-        getBuf(BASE + 'ort-wasm-simd-threaded.wasm', tick),
-        getBuf(BASE + 'det.onnx', tick),
-        getBuf(BASE + 'rec.onnx', tick),
-        getBuf(BASE + 'dict.txt', tick)
+        part('ort-wasm-simd-threaded.wasm', tick),
+        part('det.onnx', tick),
+        part('rec.onnx', tick),
+        part('dict.txt', tick)
       ]).then(function (f) {
         ort.env.wasm.wasmBinary = f[0];
         ort.env.wasm.wasmPaths = new URL(BASE, document.baseURI).href;   // tem de ser absoluto (o ort resolve a partir do próprio script)
@@ -106,7 +109,12 @@
 
   var MEAN = [0.485, 0.456, 0.406], STD = [0.229, 0.224, 0.225];
 
-  function detect(src) {
+  /** O leitor ocupa o telemóvel de seguida. De vez em quando dá a vez ao ecrã, para a pessoa ver que está a andar. */
+  var turn = 0;
+  function breathe(now) { var t = Date.now(); if (!now && t - turn < 70) return Promise.resolve(); return new Promise(function (ok) { setTimeout(function () { turn = Date.now(); ok(); }, now ? 30 : 0); }); }
+
+  function detect(src) { return breathe(true).then(function () { return find(src); }); }
+  function find(src) {
     var ort = S.ort, k = Math.min(1, DET_MAX / Math.max(src.width, src.height));
     var W = Math.max(32, Math.round(src.width * k / 32) * 32), H = Math.max(32, Math.round(src.height * k / 32) * 32);
     var c = canvas(W, H), x = c.getContext('2d'); x.drawImage(src, 0, 0, W, H);
@@ -224,7 +232,7 @@
       if (i >= list.length) return Promise.resolve(items);
       var b = list[i++];
       if (onStatus && label) onStatus(label + ' ' + i + ' de ' + list.length);
-      return recognize(crop(src, b, sx, sy)).then(function (r) { if (r.text.trim()) items.push({ b: b, r: r }); return next(); });
+      return breathe().then(function () { return recognize(crop(src, b, sx, sy)); }).then(function (r) { if (r.text.trim()) items.push({ b: b, r: r }); return next(); });
     }
     return next();
   }
@@ -233,12 +241,34 @@
     return items.length ? items.reduce(function (a, i) { return a + i.r.score; }, 0) / items.length : 0;
   }
 
+  /**
+   * Um talão digital partilhado por uma app de loja é uma imagem muito comprida: reduzida inteira, as letras ficavam ilegíveis.
+   * Lê-se aos bocados, que se sobrepõem um pouco; de cada um só contam as linhas do seu miolo, para nenhuma sair cortada nem repetida.
+   */
+  function readTall(bmp, onStatus) {
+    var d = dims(bmp), W = Math.min(d.w, 1280), k = W / d.w, H = Math.round(d.h * k), step = Math.round(Math.max(W, 900) * 1.1), over = 160, all = [], n = Math.max(1, Math.ceil((H - over) / step)), i = 0;
+    function next() {
+      if (i >= n) return Promise.resolve(all);
+      var y0 = i * step, h = Math.min(step + over, H - y0), top = i ? y0 + over / 2 : 0, end = i === n - 1 ? H + 1 : y0 + step + over / 2, c = canvas(W, h), x = c.getContext('2d');
+      x.fillStyle = '#fff'; x.fillRect(0, 0, W, h); x.drawImage(bmp, 0, y0 / k, d.w, h / k, 0, 0, W, h);
+      i++;
+      if (onStatus) onStatus('A ler o talão: parte ' + i + ' de ' + n);
+      return detect(c).then(function (t) {
+        var sx = W / t.W, sy = h / t.H, mine = t.boxes.filter(function (b) { var y = y0 + b.cy * sy; return y >= top && y < end; });
+        return recBoxes(c, t, mine).then(function (its) { its.forEach(function (it) { var b = it.b; all.push({ r: it.r, b: { cx: b.cx * sx, cy: y0 + b.cy * sy, w: b.w * sx, h: b.h * sy, th: b.th } }); }); return next(); });
+      });
+    }
+    return next();
+  }
+
   /** Lê uma fotografia de um talão. Roda a imagem se estiver de lado ou ao contrário. */
   function read(file, onStatus) {
     var bmp;
     return ready().then(function () { return bitmapOf(file); }).then(function (b) {
       bmp = b;
       if (onStatus) onStatus('A procurar o texto…');
+      var z = dims(bmp);
+      if (z.h > z.w * 2.6 && z.h > 1500) return readTall(bmp, onStatus).then(function (items) { var l = toLines(items); return { lines: l, text: l.map(function (x) { return x.text; }).join('\n'), rot: 0 }; });
       var s0 = work(bmp, 0);
       return detect(s0).then(function (d0) {
         var ang = d0.boxes.map(function (b) { return Math.abs(b.th); });

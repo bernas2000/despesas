@@ -2,9 +2,9 @@
 // Vai sempre à rede primeiro (com revalidação), por isso uma atualização no GitHub chega
 // aos telemóveis na abertura seguinte, sem ninguém mexer nada.
 // Os dados vêm do servidor; sem rede, as despesas novas ficam guardadas no telemóvel (fila) e sobem sozinhas.
-const CACHE = 'despesas-v26';
+const CACHE = 'despesas-v27';
 const OCR_CACHE = 'despesas-ocr-v1';   // modelos do leitor de talões (~24 MB): só se descarregam uma vez, não mudam a cada versão
-const ASSETS = ['./', './index.html', './app.css', './calc.js', './app.js', './ocr.js', './fatura.js', './extrato.js', './folha.js', './voz.js', './manifest.webmanifest', './icon-192.png', './icon-512.png', './badge-96.png'];
+const ASSETS = ['./', './index.html', './app.css', './calc.js', './app.js', './ocr.js', './fatura.js', './extrato.js', './talao.js', './folha.js', './voz.js', './manifest.webmanifest', './icon-192.png', './icon-512.png', './badge-96.png'];
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(ASSETS)).then(() => self.skipWaiting()));
@@ -20,11 +20,11 @@ self.addEventListener('activate', e => {
 self.addEventListener('fetch', e => {
   const r = e.request;
   const u = new URL(r.url);
-  if (r.method === 'POST' && u.origin === location.origin && /\/partilha$/.test(u.pathname)) {   // «Partilhar» na app do banco → Despesas
+  if (r.method === 'POST' && u.origin === location.origin && /\/partilha$/.test(u.pathname)) {   // «Partilhar» noutra app (talão do Lidl, extrato do banco) → Despesas
     e.respondWith(r.formData().then(async fd => {
       const f = fd.get('ficheiro');
-      if (f && f.size) await (await caches.open('despesas-partilha')).put('partilhado', new Response(f, { headers: { 'x-nome': encodeURIComponent(f.name || 'extrato') } }));
-      return Response.redirect(new URL('./?extrato=1', self.registration.scope).href, 303);
+      if (f && f.size) await (await caches.open('despesas-partilha')).put('partilhado', new Response(f, { headers: { 'x-nome': encodeURIComponent(f.name || 'ficheiro') } }));
+      return Response.redirect(new URL('./?partilha=1', self.registration.scope).href, 303);
     }).catch(() => Response.redirect(self.registration.scope, 303)));
     return;
   }

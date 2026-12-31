@@ -322,6 +322,7 @@ textarea { resize: vertical; min-height: 96px; line-height: 1.4; }
 .scanbox .bar { height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; margin-top: 8px; }
 .scanbox .bar i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .2s; }
 .scanbox details { margin-top: 4px; }
+.scanbox .twin { margin: 8px 0 0; font-weight: 600; color: var(--err); }
 .scanbox pre { white-space: pre-wrap; word-break: break-word; font: 12px/1.4 ui-monospace, Menlo, monospace; max-height: 220px; overflow: auto; margin: 6px 0 0; color: var(--muted); }
 
 /* Câmara dentro da app */

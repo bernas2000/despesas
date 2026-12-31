@@ -242,6 +242,19 @@
       return p.then(function () { try { doc.destroy(); } catch (e) {} return out; });
     });
   }
+  /** As primeiras páginas desenhadas, com `w` pontos de largura (para um PDF que só tem a fotografia de um talão). */
+  function pdfPages(buf, w, max) {
+    return pdfLib.then(function (lib) { return lib.getDocument({ data: new Uint8Array(buf), isEvalSupported: false, useSystemFonts: true }).promise; }).then(function (doc) {
+      var out = [], p = Promise.resolve();
+      for (var i = 1; i <= Math.min(max, doc.numPages); i++) (function (n) {
+        p = p.then(function () { return doc.getPage(n); }).then(function (pg) {
+          var a = pg.getViewport({ scale: 1 }), v = pg.getViewport({ scale: Math.min(w / a.width, 12000 / a.height) }), c = document.createElement('canvas'); c.width = Math.round(v.width); c.height = Math.round(v.height); out.push(c);
+          return pg.render({ canvasContext: c.getContext('2d'), viewport: v }).promise;
+        });
+      })(i);
+      return p.then(function () { try { doc.destroy(); } catch (e) {} return out; });
+    });
+  }
   /** Junta os bocados de texto em linhas; para cada letra guarda onde acaba (xs), para saber em que coluna está cada valor. */
   function toLines(items, page) {
     var its = items.filter(function (i) { return i.str && i.str.trim(); }).map(function (i) { return { s: i.str, x: i.transform[4], y: i.transform[5], w: i.width, hgt: Math.abs(i.transform[3]) || i.height || 8 }; });
@@ -559,5 +572,5 @@
     return { rows: out, left: left };
   }
 
-  root.Extrato = { read: read, grids: sheets, history: history, predict: predict, reconcile: reconcile, noteOf: noteOf, skip: skip, label: label, words: words, pretty: pretty, noteFor: function (t) { return NOTE + label(t); }, num: num, date: date };
+  root.Extrato = { pdfLines: pdfLines, pdfPages: pdfPages, read: read, grids: sheets, history: history, predict: predict, reconcile: reconcile, noteOf: noteOf, skip: skip, label: label, words: words, pretty: pretty, noteFor: function (t) { return NOTE + label(t); }, num: num, date: date };
 })(window);

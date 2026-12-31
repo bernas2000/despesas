@@ -38,6 +38,11 @@
         {
           "name": "ficheiro",
           "accept": [
+            "image/*",
+            ".jpg",
+            ".jpeg",
+            ".png",
+            ".webp",
             "application/pdf",
             ".pdf",
             "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",

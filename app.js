@@ -651,7 +651,7 @@
     });
   }
   function scanSupported() { return typeof WebAssembly === 'object' && !!document.createElement('canvas').getContext; }
-  function loadScan() { return Promise.all([js('ocr.js'), js('fatura.js')]); }
+  function loadScan() { return Promise.all([js('ocr.js'), js('fatura.js'), js('extrato.js'), js('talao.js')]); }
 
   /* ====================== voz ======================
    * O telemóvel passa a voz a texto e a app percebe a frase (voz.js). O texto fica à vista e pode ser corrigido. */
@@ -1281,7 +1281,10 @@
     var gPayQ = h('div', { hidden: true }, h('div', { class: 'lbl', text: 'Quem pagou' }), payerQ.el, phint);
     var ez = easy();
     var scanInfo = null, scanBtn = null, scanIn = null, scanBox = null, scanWrap = null;
-    if (o.scan && !ez && scanSupported()) {
+    if (o.scan && ez && scanSupported()) {   // no modo fácil não há botão, mas um talão partilhado por outra app lê-se na mesma
+      scanBox = h('div', { class: 'scanbox', role: 'status', hidden: true });
+      scanWrap = h('div', null, scanBox);
+    } else if (o.scan && scanSupported()) {
       scanIn = h('input', { type: 'file', accept: 'image/*', hidden: true, 'aria-label': 'Foto do talão' });
       var ic = h('span'); ic.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h3l2-2h6l2 2h3v11H4z"/><circle cx="12" cy="13.5" r="3.5"/></svg>';
       scanBtn = h('button', { type: 'button', class: 'ghost block scanbtn' }, ic, 'Ler talão');
@@ -1409,15 +1412,15 @@
       return { text: out + '\n…', cut: true };
     }
     function runScan(file) {
-      if (!file) return;
-      scanBtn.disabled = true; setScan('A preparar o leitor…');
+      if (!file || !scanBox) return;
+      if (scanBtn) scanBtn.disabled = true;
+      setScan('A preparar o leitor…');
       try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch (e) {}   // pede ao telemóvel para não apagar o leitor guardado
       loadScan()
-        .then(function () { return Ocr.ready(function (p) { setScan('A descarregar o leitor (só da primeira vez): ' + Math.round(p * 100) + ' %', '', p); }); })
-        .then(function () { return Ocr.read(file, function (m) { setScan(m); }); })
+        .then(function () { return Talao.text(file, function (m) { setScan(m); }, function (p) { setScan('A descarregar o leitor (só da primeira vez): ' + Math.round(p * 100) + ' %', '', p); }); })
         .then(function (res) { applyScan(Fatura.parse(res.text, { known: factMem() }), res.text); })
         .catch(function (e) { setScan((e && e.message) || 'Não consegui ler o talão.', 'err'); })
-        .then(function () { scanBtn.disabled = false; scanIn.value = ''; });
+        .then(function () { if (scanBtn) { scanBtn.disabled = false; scanIn.value = ''; } });
     }
     /* Voz: preenche o que percebeu; o que não foi dito fica como estava por omissão. */
     function applyVoice(r) {
@@ -1461,6 +1464,8 @@
       setScan('Li o talão: ' + (got.join(' · ') || 'quase nada') + '. Confirma tudo antes de guardar.' + (miss.length ? ' Não encontrei ' + miss.join(', ') + '.' : '')
         + (fit && fit.cut ? ' As notas foram encurtadas' + (st.serverV < 7 ? ' (o servidor ainda só guarda 200 letras: atualiza o código da folha para a versão 7).' : '.') : '')
         + (r.remembered ? ' Loja conhecida: categoria preenchida.' : (guessed ? ' Categoria sugerida: ' + guessed + ' (confirma).' : '')));
+      var twin = r.total != null && st.all.filter(function (e) { return e.d === date.value && Math.abs(e.v - r.total) < 0.005; })[0];
+      if (twin) scanBox.append(h('p', { class: 'twin', text: 'Atenção: já há uma despesa de ' + money(twin.v) + ' neste dia (' + twin.s + ').' }));
       scanBox.append(h('details', null, h('summary', { text: 'Texto lido' }), h('pre', { text: raw })));
       err.textContent = '';
     }
@@ -1492,6 +1497,7 @@
     if (o.extra) form.append(h('div', { class: 'btn-row' }, o.extra));
     return {
       el: form,
+      scan: scanBox ? runScan : null,
       setBusy: function (b) { busy = b; submit.disabled = b; submit.textContent = b ? 'A guardar…' : o.submitLabel; },
       reset: function () { qTouched = false; scanInfo = null; if (scanBox) scanBox.hidden = true; fill({}); more.open = false; if (hasKeyboard()) value.focus(); },
       fill: fill
@@ -1532,6 +1538,18 @@
     renderPending();
     renderBatchCard();
     renderRecent();
+  }
+
+  /** O que chega pelo «Partilhar» do telemóvel: um talão abre uma despesa nova já preenchida; um extrato ou um ficheiro de despesas segue para a conferência. */
+  function openShared(f) {
+    function when(ok, fn) { (function wait(n) { if (ok()) fn(); else if (n) setTimeout(function () { wait(n - 1); }, 300); })(100); }
+    loadScan().then(function () { return Talao.kind(f); }).then(function (k) { return k === 'imagem' ? 'talao' : k === 'pdf' ? Talao.sort(f) : 'extrato'; }).then(function (w) {
+      if (w === 'talao') when(function () { return conf && addForm; }, function () {
+        if (!addForm.scan) { toast('Este telemóvel não consegue ler talões.', { err: true }); return; }
+        showTab('add'); window.scrollTo(0, 0); addForm.scan(f);
+      });
+      else when(function () { return st.loaded; }, function () { if (st.serverV >= 5) openImport(f); });
+    }).catch(function (e) { toast(errMsg(e), { err: true }); });
   }
 
   /** Fim do mês: escrever os gastos pessoais por categoria ou anexar o extrato do banco. */
@@ -3169,18 +3187,18 @@
     if (cached && cached.cfg && cached.exp) applyData(cached, true); // abre já com os últimos números
     else renderAll();
     refresh().then(function () { qFlush(); });
-    // Extrato partilhado a partir da app do banco: o service worker deixou-o guardado; lê-se e apaga-se logo.
-    if (/[?&]extrato=1/.test(location.search) && window.caches) {
+    // Ficheiro partilhado por outra app (talão, extrato do banco): o service worker deixou-o guardado; lê-se e apaga-se logo.
+    if (/[?&](partilha|extrato)=1/.test(location.search) && window.caches) {
       history.replaceState(null, '', location.pathname);
       caches.open('despesas-partilha').then(function (c) {
-        return c.match('partilhado').then(function (r) { return r ? r.blob().then(function (b) { return new File([b], decodeURIComponent(r.headers.get('x-nome') || 'extrato')); }) : null; });
+        return c.match('partilhado').then(function (r) { return r ? r.blob().then(function (b) { return new File([b], decodeURIComponent(r.headers.get('x-nome') || 'ficheiro'), { type: b.type }); }) : null; });
       }).then(function (f) {
         caches.delete('despesas-partilha');
-        if (!f) return;
-        (function wait(n) { if (st.loaded) { if (st.serverV >= 5) openImport(f); } else if (n) setTimeout(function () { wait(n - 1); }, 300); })(60);
+        if (f) openShared(f);
       }).catch(function () {});
-    }
+    } else if (window.caches) caches.delete('despesas-partilha');
   } else {
+    if (window.caches) caches.delete('despesas-partilha');   // sem sessão não há onde o pôr: não fica cá nada
     showSetup('');
   }
 
